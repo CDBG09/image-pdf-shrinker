@@ -1,5 +1,6 @@
 """실제 사진 없이 임시 경로에 테스트용 이미지를 만든다."""
 
+import os
 from io import BytesIO
 from pathlib import Path
 from random import Random
@@ -8,6 +9,8 @@ import pillow_heif
 import pytest
 from PIL import ExifTags, Image, ImageDraw
 from PIL.TiffImagePlugin import IFDRational
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 @pytest.fixture

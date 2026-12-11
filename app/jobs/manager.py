@@ -9,7 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from multiprocessing import get_context
 from multiprocessing.synchronize import Event as ProcessEvent
-from threading import Lock
+from threading import Event, Lock
 from time import perf_counter
 
 from app.engine.models import Job, JobStatus, Result
@@ -62,6 +62,7 @@ class JobManager:
         max_workers: int | None = None,
         *,
         on_progress: Callable[[int, int], None] | None = None,
+        on_job_started: Callable[[Job], None] | None = None,
         on_job_finished: Callable[[Job, Result], None] | None = None,
         on_all_finished: Callable[[Summary], None] | None = None,
     ) -> None:
@@ -75,6 +76,7 @@ class JobManager:
             raise ValueError(message if os.name == "nt" else "프로세스 수는 1 이상이어야 합니다.")
         self.max_workers = workers
         self.on_progress = on_progress
+        self.on_job_started = on_job_started
         self.on_job_finished = on_job_finished
         self.on_all_finished = on_all_finished
         self._lock = Lock()
@@ -86,14 +88,16 @@ class JobManager:
             if self._cancel is not None:
                 self._cancel.set()
 
-    def run(self, jobs: Iterable[Job]) -> Summary:
-        """완료까지 기다리고 취소된 작업을 포함한 모든 최종 상태를 전달한다."""
+    def run(self, jobs: Iterable[Job], *, cancel_requested: Event | None = None) -> Summary:
+        """시작 전 취소 요청을 반영하고 모든 최종 상태를 전달한다."""
         started = perf_counter()
         batch = list(jobs)
         with self._lock:
             if self._cancel is not None:
                 raise RuntimeError("이미 일괄 처리가 진행 중입니다.")
             cancel = self._cancel = _SPAWN.Event()
+            if cancel_requested is not None and cancel_requested.is_set():
+                cancel.set()
 
         counts: Counter[JobStatus] = Counter()
         input_bytes = output_bytes = 0
@@ -166,6 +170,8 @@ class JobManager:
                         break
                     job.status = "running"
                     inflight[future] = job
+                    if self.on_job_started is not None:
+                        self.on_job_started(job)
 
                 if not inflight:
                     break
