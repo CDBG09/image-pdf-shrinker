@@ -57,6 +57,49 @@ JOB_STATES = {
 ORIGINAL_USED = "압축 결과가 더 작지 않아 원본을 보존했습니다."
 MISSING = "—"
 
+# 5-1 출력 포맷
+OUTPUT_FORMAT = "출력 포맷"
+FORMAT_CHOICES = {
+    "keep": "원본 유지",
+    "jpeg": "JPEG",
+    "webp": "WebP",
+    "avif": "AVIF",
+}
+JPEG_NOTICE = "투명한 부분이 있는 사진은 흰 배경으로 채워 JPEG로 저장합니다."
+AVIF_NOTICE = "AVIF는 일부 오래된 프로그램에서 열리지 않을 수 있습니다."
+FORMAT_OVERWRITE_NOTICE = "포맷을 바꾸면 원본 덮어쓰기를 쓸 수 없습니다. 저장 방식을 바꿔 주세요."
+
+# 5-2 목표 용량
+TARGET_SIZE = "목표 용량"
+TARGET_SUFFIX = " KB"
+TARGET_HINT = "장당 이 용량 이하가 되도록 품질과 해상도를 자동으로 맞춥니다."
+
+# 5-3 전후 비교
+COMPARE_TITLE = "전후 비교"
+COMPARE_HINT = "가운데 선을 끌어 비교하고, 휠로 확대하고, 끌어서 이동하세요."
+COMPARE_LOADING = "사진을 불러오는 중…"
+COMPARE_ERROR = "비교할 사진을 열지 못했습니다."
+BEFORE = "원본"
+AFTER = "결과"
+CLOSE = "닫기"
+RESET_VIEW = "화면에 맞추기"
+COMPARE_TOOLTIP = "더블클릭하면 원본과 결과를 비교합니다."
+
+# 5-4 예상 감소율
+ESTIMATING = "첫 사진으로 예상 감소율 계산 중…"
+ESTIMATE_FAILED = "첫 사진으로 감소율을 예상하지 못했습니다."
+
+# 5-5 사용자 프리셋
+SAVE_PRESET = "현재 설정 저장"
+DELETE_PRESET = "프리셋 삭제"
+PRESET_NAME_TITLE = "프리셋 저장"
+PRESET_NAME_LABEL = "프리셋 이름 (30자 이내)"
+PRESET_NAME_INVALID = "쓸 수 없는 이름입니다. 기본 프리셋과 다른 30자 이내 이름을 입력하세요."
+PRESET_REPLACE = "같은 이름의 프리셋이 있습니다. 현재 설정으로 바꿀까요?"
+PRESET_DELETE_QUESTION = "선택한 프리셋을 삭제할까요?"
+DELETE = "삭제"
+REPLACE = "바꾸기"
+
 
 def file_name(name: str) -> str:
     """파일명 중 화면에 표시할 수 없는 문자를 바꾼다."""
@@ -99,4 +142,19 @@ def summary_text(summary: Summary) -> str:
         text += f" · 건너뜀 {summary.skipped:,}장"
     if summary.failed:
         text += f" · 실패 {summary.failed:,}장"
+    return text
+
+
+def estimate_text(ratio: float, used_original: bool) -> str:
+    """첫 사진 기준 예상 감소율을 표시한다."""
+    if used_original or ratio <= 0:
+        return "첫 사진은 더 줄어들지 않을 것으로 예상됩니다."
+    return f"첫 사진 기준 약 {ratio:.0%} 감소 예상"
+
+
+def image_info(label: str, size: tuple[int, int], file_bytes: int, ratio: float | None) -> str:
+    """비교 창의 해상도와 용량 정보를 표시한다."""
+    text = f"{label}  {dimensions(size)} · {file_size(file_bytes)}"
+    if ratio is not None:
+        text += f" ({ratio:.0%} 절감)"
     return text

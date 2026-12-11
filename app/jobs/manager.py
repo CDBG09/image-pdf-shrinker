@@ -1,5 +1,6 @@
 """프로세스 풀로 압축을 실행하고 상태와 진행률을 전달한다."""
 
+import logging
 import os
 import signal
 from collections import Counter
@@ -16,6 +17,7 @@ from app.engine.models import Job, JobStatus, Result
 from app.engine.pipeline import compress_file
 from app.engine.reader import register_image_formats
 
+_log = logging.getLogger(__name__)
 _SPAWN = get_context("spawn")
 _worker_cancel: ProcessEvent | None = None
 
@@ -165,6 +167,7 @@ class JobManager:
                     try:
                         future = executor.submit(_run_job, job)
                     except (RuntimeError, OSError):
+                        _log.exception("작업 프로세스 풀에 작업을 넣지 못했습니다.")
                         pool_failed = True
                         yield job, _worker_failure()
                         break
@@ -181,6 +184,7 @@ class JobManager:
                     try:
                         outcome = future.result()
                     except Exception:  # noqa: BLE001 - 자식 프로세스 예외를 작업별로 격리한다.
+                        _log.exception("작업 프로세스 오류: %s", job.input_path)
                         outcome = _worker_failure()
                     yield job, outcome
 

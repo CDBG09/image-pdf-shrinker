@@ -8,6 +8,9 @@ import pillow_heif
 from PIL import Image, UnidentifiedImageError
 
 SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "AVIF", "BMP", "HEIF")
+# 휴대폰·카메라 사진은 대표 이미지 뒤에 미리보기, 깊이, HDR 이미지를 함께 담는 경우가 많다.
+# 이 포맷들은 애니메이션이 아니므로 대표(첫) 이미지만 압축한다.
+PRIMARY_IMAGE_FORMATS = {"MPO": "JPEG", "HEIF": "HEIF"}
 
 
 class UnsupportedImageError(Exception):
@@ -42,8 +45,6 @@ def _open_image(source: BinaryIO) -> Image.Image:
             raise
         source.seek(0)
         heif = pillow_heif.open_heif(source)
-        if len(heif) > 1:
-            raise UnsupportedImageError("여러 프레임이 있는 이미지입니다.") from None
         width, height = heif.size
         if Image.MAX_IMAGE_PIXELS is not None and width * height > 2 * Image.MAX_IMAGE_PIXELS:
             raise Image.DecompressionBombError from None
@@ -59,14 +60,17 @@ def load_image(path: Path) -> LoadedImage:
         source.seek(0)
         try:
             with _open_image(source) as image:
-                if getattr(image, "is_animated", False):
-                    raise UnsupportedImageError("여러 프레임이 있는 이미지입니다.")
+                fmt = image.format or ""
+                if fmt in PRIMARY_IMAGE_FORMATS:
+                    fmt = PRIMARY_IMAGE_FORMATS[fmt]
+                elif getattr(image, "is_animated", False):
+                    raise UnsupportedImageError("움직이는(여러 프레임) 이미지는 지원하지 않습니다.")
                 image.load()
                 return LoadedImage(
                     image.copy(),
                     image.getexif(),
                     image.info.get("icc_profile"),
-                    image.format or "",
+                    fmt,
                     input_bytes,
                 )
         except (

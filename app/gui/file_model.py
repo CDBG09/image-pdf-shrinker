@@ -77,10 +77,17 @@ class FileTableModel(QAbstractTableModel):
             if column == _STATUS and row.result is not None:
                 if row.result.error:
                     return row.result.error
+                notes = [row.result.warning] if row.result.warning else []
                 if row.result.used_original:
-                    return strings.ORIGINAL_USED
+                    notes.append(strings.ORIGINAL_USED)
+                if self.compare_paths(index.row()) is not None:
+                    notes.append(strings.COMPARE_TOOLTIP)
+                return "\n".join(notes) or None
             if column == _NAME:
-                return strings.file_name(row.source.input_path.name)
+                name = strings.file_name(row.source.input_path.name)
+                if self.compare_paths(index.row()) is not None:
+                    return f"{name}\n{strings.COMPARE_TOOLTIP}"
+                return name
         if role != Qt.ItemDataRole.DisplayRole:
             return None
 
@@ -157,6 +164,22 @@ class FileTableModel(QAbstractTableModel):
         if result is not None and (result.input_bytes or row.input_bytes is None):
             row.input_bytes = result.input_bytes if result.input_bytes else None
         self._notify_row(index)
+
+    def first_input(self) -> Path | None:
+        """예상 감소율 계산에 쓸 첫 번째 파일 경로."""
+        return self._rows[0].source.input_path if self._rows else None
+
+    def compare_paths(self, index: int) -> tuple[Path, Path, Result] | None:
+        """완료된 행의 원본, 결과 경로와 결과를 돌려준다. 비교할 수 없으면 None."""
+        if not 0 <= index < len(self._rows):
+            return None
+        row = self._rows[index]
+        result = row.result
+        if row.status != "done" or result is None or result.output_path is None:
+            return None
+        if result.output_path == row.source.input_path:
+            return None
+        return row.source.input_path, result.output_path, result
 
     def result_folder(self, selected_rows: list[int]) -> Path | None:
         """선택한 성공 결과 또는 목록의 첫 성공 결과가 있는 폴더를 고른다."""

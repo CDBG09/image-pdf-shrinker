@@ -128,3 +128,17 @@ def test_format_change_with_overwrite_is_rejected(small_jpeg: Path) -> None:
     result = compress_file(small_jpeg, CompressOptions(save_mode="overwrite", output_format="webp"))
     assert result.error == "포맷을 바꾸려면 별도 폴더 또는 접미사로 저장하세요."
     assert small_jpeg.read_bytes() == original
+
+
+def test_multi_picture_jpeg_is_compressed(tmp_path: Path) -> None:
+    """보조 이미지가 있는 JPEG도 실패 없이 .jpg로 압축한다."""
+    path = tmp_path / "IMG_0001.jpg"
+    primary = Image.effect_noise((1600, 1200), 60).convert("RGB")
+    primary.save(
+        path, format="MPO", save_all=True, append_images=[primary.resize((320, 240))], quality=95
+    )
+    result = compress_file(path, CompressOptions())
+    assert result.error is None
+    assert result.output_path == tmp_path / "compressed" / "IMG_0001.jpg"
+    with Image.open(result.output_path) as image:
+        assert image.format == "JPEG" and image.size == (1600, 1200)

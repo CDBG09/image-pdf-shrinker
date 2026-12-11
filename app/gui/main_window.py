@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QModelIndex, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QCloseEvent,
     QDesktopServices,
@@ -32,10 +32,11 @@ from PySide6.QtWidgets import (
 )
 
 from app.gui import strings
+from app.gui.compare_window import CompareDialog
 from app.gui.file_model import FileTableModel
 from app.gui.settings_panel import SettingsPanel
 from app.gui.styles import WINDOW_STYLE
-from app.gui.workers import BatchThread, InputThread
+from app.gui.workers import BatchThread, EstimateThread, InputThread
 from app.jobs import INPUT_FORMATS, ImagePreview, Job, JobStatus, Result, Summary
 from app.settings import Settings, load_settings, save_settings
 
@@ -45,6 +46,9 @@ class MainWindow(QMainWindow):
 
     inputs_ready = Signal()
     compression_finished = Signal(object)
+    estimate_ready = Signal()
+
+    ESTIMATE_DELAY_MS = 300
 
     def __init__(self, settings_file: Path | None = None) -> None:
         """마지막 설정을 적용해 빈 작업 화면을 만든다."""
@@ -53,6 +57,10 @@ class MainWindow(QMainWindow):
         settings = load_settings(settings_file)
         self._input_thread: InputThread | None = None
         self._batch_thread: BatchThread | None = None
+        self._estimate_thread: EstimateThread | None = None
+        self._estimate_generation = 0
+        self._estimate_pending = False
+        self.compare_dialog: CompareDialog | None = None
         self._load_notice: str | None = None
         self._summary: Summary | None = None
         self._cancelling = False
@@ -82,6 +90,12 @@ class MainWindow(QMainWindow):
         layout.addLayout(middle, 1)
         layout.addWidget(self._create_footer())
         self.setCentralWidget(workspace)
+        self._estimate_timer = QTimer(self)
+        self._estimate_timer.setSingleShot(True)
+        self._estimate_timer.setInterval(self.ESTIMATE_DELAY_MS)
+        self._estimate_timer.timeout.connect(self._start_estimate)
+        self.settings_panel.options_changed.connect(self._schedule_estimate)
+        self.settings_panel.presets_changed.connect(self._save_settings)
         self._refresh_list()
 
     def _picker_row(self) -> QHBoxLayout:
@@ -180,6 +194,7 @@ class MainWindow(QMainWindow):
         self.delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), table)
         self.delete_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.delete_shortcut.activated.connect(self._remove_selected)
+        table.doubleClicked.connect(self._open_compare)
         return table
 
     def _create_footer(self) -> QFrame:
@@ -252,6 +267,7 @@ class MainWindow(QMainWindow):
         if not entries:
             self._load_notice = strings.DUPLICATES if had_candidates else strings.NO_INPUTS
         self._refresh_list()
+        self._schedule_estimate()
 
     @Slot(object, object, QImage)
     def _show_preview(self, path: Path, preview: ImagePreview, image: QImage) -> None:
@@ -321,6 +337,7 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         self._refresh_list()
+        self._schedule_estimate()
 
     def _refresh_list(self) -> None:
         """목록 수에 맞춰 표와 빈 드롭 화면을 전환한다."""
@@ -352,6 +369,9 @@ class MainWindow(QMainWindow):
         if not self.start_button.isEnabled():
             return
         options = self.settings_panel.options()
+        if options.save_mode == "overwrite" and options.output_format != "keep":
+            self.status.setText(strings.FORMAT_OVERWRITE_NOTICE)
+            return
         if options.save_mode == "overwrite" and not self._confirm_overwrite():
             return
         jobs = self.model.prepare_jobs(options)
@@ -421,7 +441,10 @@ class MainWindow(QMainWindow):
         self._sync_controls()
         if self._closing:
             self.close()
-        elif self._summary is not None:
+            return
+        if self._estimate_pending:
+            self._schedule_estimate()
+        if self._summary is not None:
             self.compression_finished.emit(self._summary)
 
     @Slot()
@@ -444,25 +467,119 @@ class MainWindow(QMainWindow):
         if folder is not None and not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
             self.status.setText(strings.FOLDER_ERROR)
 
-    def closeEvent(self, event: QCloseEvent) -> None:
-        """실행 중 스레드를 정리하고 마지막 설정과 창 크기를 저장한다."""
-        if self._input_thread is not None or self._batch_thread is not None:
-            self._closing = True
-            if self._input_thread is not None:
-                self._input_thread.requestInterruption()
-            self._cancel()
-            event.ignore()
+    @Slot()
+    def _schedule_estimate(self) -> None:
+        """설정이나 목록이 바뀌면 잠시 기다렸다가 예상 감소율을 다시 계산한다."""
+        self._estimate_generation += 1
+        if self.model.rowCount() == 0:
+            self._estimate_timer.stop()
+            self._estimate_pending = False
+            self.settings_panel.set_estimate(None)
             return
+        self._estimate_pending = True
+        self._estimate_timer.start()
 
+    @Slot()
+    def _start_estimate(self) -> None:
+        """첫 파일을 배경에서 메모리로만 압축한다. 다른 작업 중이면 끝난 뒤로 미룬다."""
+        path = self.model.first_input()
+        if path is None or self._closing:
+            return
+        if self._estimate_thread is not None or self._batch_thread is not None:
+            self._estimate_pending = True
+            return
+        self._estimate_pending = False
+        self.settings_panel.set_estimate(strings.ESTIMATING)
+        thread = EstimateThread(
+            self._estimate_generation, path, self.settings_panel.options(), self
+        )
+        self._estimate_thread = thread
+        thread.estimated.connect(self._show_estimate)
+        thread.finished.connect(self._estimate_finished)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    @Slot(int, object)
+    def _show_estimate(self, generation: int, result: Result) -> None:
+        """최신 요청의 결과만 표시한다."""
+        if generation != self._estimate_generation or self.model.rowCount() == 0:
+            return
+        if result.error is not None:
+            self.settings_panel.set_estimate(result.error or strings.ESTIMATE_FAILED)
+        else:
+            self.settings_panel.set_estimate(
+                strings.estimate_text(result.ratio, result.used_original)
+            )
+        self.estimate_ready.emit()
+
+    @Slot()
+    def _estimate_finished(self) -> None:
+        """예상 스레드를 정리하고 밀린 요청이 있으면 다시 계산한다."""
+        self._estimate_thread = None
+        if self._closing:
+            self.close()
+        elif self._estimate_pending:
+            self._estimate_timer.start()
+
+    @Slot(QModelIndex)
+    def _open_compare(self, index: QModelIndex) -> None:
+        """완료된 행을 더블클릭하면 전후 비교 창을 연다."""
+        paths = self.model.compare_paths(index.row())
+        if paths is None:
+            return
+        before, after, result = paths
+        if self.compare_dialog is not None:
+            self.compare_dialog.close()
+        dialog = CompareDialog(before, after, result, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.destroyed.connect(self._compare_closed)
+        self.compare_dialog = dialog
+        dialog.show()
+
+    @Slot()
+    def _compare_closed(self) -> None:
+        """닫힌 비교 창의 참조를 지우고, 종료를 기다리던 중이면 다시 닫는다."""
+        self.compare_dialog = None
+        if self._closing:
+            self.close()
+
+    @Slot()
+    def _save_settings(self) -> bool:
+        """현재 설정, 사용자 프리셋과 창 크기를 저장한다."""
         size = self.normalGeometry().size() if self.isMaximized() else self.size()
-        save_settings(
+        return save_settings(
             Settings(
                 self.settings_panel.options(),
                 self.settings_panel.preset,
                 (size.width(), size.height()),
                 self.recursive.isChecked(),
                 self.settings_panel.advanced.isChecked(),
+                self.settings_panel.user_presets,
             ),
             self._settings_file,
         )
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """실행 중 스레드를 정리하고 마지막 설정과 창 크기를 저장한다."""
+        self._estimate_timer.stop()
+        compare_busy = self.compare_dialog is not None and self.compare_dialog.busy
+        if (
+            self._input_thread is not None
+            or self._batch_thread is not None
+            or self._estimate_thread is not None
+            or compare_busy
+        ):
+            self._closing = True
+            if self._input_thread is not None:
+                self._input_thread.requestInterruption()
+            self._cancel()
+            if self.compare_dialog is not None:
+                self.compare_dialog.close()
+            self._sync_controls()
+            event.ignore()
+            return
+
+        if self.compare_dialog is not None:
+            self.compare_dialog.close()
+        self._save_settings()
         super().closeEvent(event)

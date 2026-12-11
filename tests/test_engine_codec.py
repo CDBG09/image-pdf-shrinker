@@ -70,3 +70,17 @@ def test_png_is_lossless(transparent_png: Path) -> None:
         assert data == encode(image, "PNG", 100, ImageMetadata())
         with Image.open(BytesIO(data)) as result:
             assert result.tobytes() == image.tobytes()
+
+
+def test_reader_uses_primary_image_of_multi_picture_jpeg(tmp_path: Path) -> None:
+    """휴대폰 사진처럼 보조 이미지가 붙은 JPEG(MPO)는 대표 이미지만 JPEG로 읽는다."""
+    path = tmp_path / "휴대폰 사진.jpg"
+    primary = Image.new("RGB", (64, 48), "red")
+    extra = Image.new("RGB", (32, 24), "blue")
+    primary.save(path, format="MPO", save_all=True, append_images=[extra])
+    with Image.open(path) as check:
+        assert check.format == "MPO" and check.n_frames == 2
+    loaded = load_image(path)
+    assert loaded.format == "JPEG"
+    assert loaded.image.size == (64, 48)
+    assert loaded.image.getpixel((5, 5))[0] > 200

@@ -21,6 +21,14 @@ QLabel#dropMark {
 }
 QLabel#statusText { color: #294852; }
 QLabel#qualityValue { color: #006959; min-width: 28px; font-weight: bold; }
+QScrollArea#settingsScroll, QWidget#settingsInner { background: transparent; }
+QLabel#notice {
+    color: #7a4b00; background: #fff6e0; border-radius: 7px; padding: 6px 8px;
+}
+QLabel#estimate {
+    color: #005f50; background: #e6f3ee; border-radius: 8px;
+    padding: 7px 9px; font-weight: bold;
+}
 QPushButton {
     color: #233f49; background: #ffffff; border: 1px solid #bdced3;
     border-radius: 7px; min-height: 19px; padding: 7px 12px;

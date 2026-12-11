@@ -1,4 +1,4 @@
-"""파일 목록에 필요한 이미지 정보를 압축 작업과 별도로 읽는다."""
+"""파일 목록과 비교 창에 필요한 이미지 정보를 압축 작업과 별도로 읽는다."""
 
 from dataclasses import dataclass
 from io import BytesIO
@@ -34,3 +34,26 @@ def load_preview(path: Path) -> ImagePreview:
             return ImagePreview(loaded.input_bytes, image.size, output.getvalue())
     except (UnsupportedImageError, OSError, ValueError):
         return ImagePreview(size)
+
+
+@dataclass(frozen=True)
+class DisplayImage:
+    """비교 창에 그릴 회전 반영 RGBA 픽셀과 파일 정보."""
+
+    width: int
+    height: int
+    pixel_size: tuple[int, int]
+    rgba: bytes
+    file_bytes: int
+
+
+def load_display_image(path: Path, max_long_edge: int | None = 4096) -> DisplayImage:
+    """회전을 반영해 화면 표시용 RGBA 픽셀을 읽고, 너무 크면 표시용으로만 줄인다.
+
+    width와 height는 줄이기 전 실제 해상도다. 읽을 수 없으면 UnsupportedImageError.
+    """
+    loaded = load_image(path)
+    image = apply_orientation(loaded.image)
+    width, height = image.size
+    shown = resize_long_edge(image, max_long_edge).convert("RGBA")
+    return DisplayImage(width, height, shown.size, shown.tobytes(), loaded.input_bytes)
