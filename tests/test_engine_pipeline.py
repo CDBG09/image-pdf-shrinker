@@ -108,8 +108,9 @@ def test_corrupt_file_returns_error(corrupt_jpeg: Path) -> None:
     assert not (corrupt_jpeg.parent / "compressed").exists()
 
 
-def test_heic_to_jpeg(heic_image: Path) -> None:
-    """HEIC의 원본 유지 옵션은 결과가 더 작으면 JPEG를 쓴다."""
+def test_heic_to_jpeg(heic_image: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """부모 프로세스에서 HEIF를 등록하지 않아도 JPEG로 변환한다."""
+    monkeypatch.delitem(Image.OPEN, "HEIF", raising=False)
     with heic_image.open("ab") as stream:
         stream.write((8200).to_bytes(4, "big") + b"free" + bytes(8192))
     result = compress_file(heic_image, CompressOptions())

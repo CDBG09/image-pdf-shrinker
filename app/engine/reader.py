@@ -32,8 +32,10 @@ def register_image_formats() -> None:
 
 def _open_image(source: BinaryIO) -> Image.Image:
     """Pillow로 형식을 판별하고, 초기화 없이 호출된 경우에도 HEIF를 연다."""
+    Image.init()
+    formats = tuple(fmt for fmt in SUPPORTED_FORMATS if fmt in Image.OPEN)
     try:
-        return Image.open(source, formats=SUPPORTED_FORMATS)
+        return Image.open(source, formats=formats)
     except UnidentifiedImageError:
         source.seek(0)
         if not pillow_heif.is_supported(source):

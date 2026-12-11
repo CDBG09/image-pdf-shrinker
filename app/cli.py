@@ -1,12 +1,16 @@
-"""명령줄에서 파일과 폴더를 순차 압축한다."""
+"""명령줄에서 파일과 폴더를 일괄 압축한다."""
 
 import argparse
+import signal
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
+from multiprocessing import freeze_support
 from pathlib import Path
+from threading import current_thread, main_thread
+from types import FrameType
 
-from app.jobs import PRESETS, compress_file, register_image_formats
+from app.jobs import PRESETS, Job, JobManager, Result, collect_jobs
 
 PRESET_NAMES = {"balanced": "균형", "high": "고화질", "max": "최대 압축"}
 
@@ -57,39 +61,9 @@ def _make_parser() -> KoreanArgumentParser:
     group.add_argument(
         "--recursive", action="store_true", help="선택한 폴더의 하위 폴더도 처리합니다."
     )
+    group.add_argument("--workers", type=int, metavar="N", help="동시에 사용할 작업 프로세스 수")
     group.add_argument("--yes", action="store_true", help="덮어쓰기 확인을 생략합니다.")
     return parser
-
-
-def iter_folder_files(folder: Path, recursive: bool) -> Iterator[Path]:
-    """생성된 결과 폴더를 제외하고 입력 파일을 안정적인 순서로 찾는다."""
-    for directory, children, filenames in folder.walk():
-        children[:] = (
-            sorted(
-                name
-                for name in children
-                if name.casefold() != "compressed" and not (directory / name).is_junction()
-            )
-            if recursive
-            else []
-        )
-        for name in sorted(filenames):
-            path = directory / name
-            if path.is_file():
-                yield path
-
-
-def _input_files(inputs: Sequence[Path], recursive: bool) -> dict[Path, tuple[Path, Path | None]]:
-    """선택 폴더 기준의 저장 경로를 정하고 중복 입력을 한 번만 포함한다."""
-    files = {}
-    for source in inputs:
-        if source.is_dir():
-            for path in iter_folder_files(source, recursive):
-                output_root = source / "compressed" / path.relative_to(source).parent
-                files.setdefault(path.resolve(), (path, output_root))
-        else:
-            files.setdefault(source.resolve(), (source, None))
-    return files
 
 
 def _confirm_overwrite() -> bool:
@@ -104,6 +78,22 @@ def _confirm_overwrite() -> bool:
 def _display_name(path: Path) -> str:
     """경로와 제어 문자를 빼고 파일 이름만 표시한다."""
     return "".join(character if character.isprintable() else "?" for character in path.name)
+
+
+def _job_line(job: Job, result: Result) -> str:
+    """파일 하나의 최종 상태를 표시한다."""
+    name = _display_name(job.input_path)
+    if job.status == "skipped":
+        return f"{name} | 건너뜀 | 취소됨"
+    if result.error is not None:
+        return f"{name} | 실패 | {result.error}"
+    marker = ""
+    if result.used_original:
+        marker = " | 원본 유지" if job.options.save_mode == "overwrite" else " | 원본 복사"
+    return (
+        f"{name} | {result.input_bytes / 1024:.2f} → {result.output_bytes / 1024:.2f} KB"
+        f" ({result.ratio:.1%} 절감){marker}"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -123,41 +113,60 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as error:
         parser.exit(2, f"{error}\n")
 
-    files = _input_files(args.inputs, args.recursive)
-    if not files:
+    jobs = collect_jobs(args.inputs, options, recursive=args.recursive)
+    if not jobs:
         print("처리할 파일이 없습니다.", file=sys.stderr)
         return 1
     if args.save == "overwrite" and not args.yes and not _confirm_overwrite():
         print("덮어쓰기를 취소했습니다.")
         return 1
 
-    register_image_formats()
-    input_bytes = output_bytes = successes = failures = 0
-    for path, output_root in files.values():
-        result = compress_file(path, options, output_root)
-        name = _display_name(path)
-        if result.error:
-            print(f"{name} | 실패 | {result.error}")
-            failures += 1
-            continue
-        marker = ""
-        if result.used_original:
-            marker = " | 원본 유지" if args.save == "overwrite" else " | 원본 복사"
-        print(
-            f"{name} | {result.input_bytes / 1024:.2f} → {result.output_bytes / 1024:.2f} KB"
-            f" ({result.ratio:.1%} 절감){marker}"
-        )
-        input_bytes += result.input_bytes
-        output_bytes += result.output_bytes
-        successes += 1
+    interactive = sys.stdout.isatty()
+    progress = ""
+    interrupted = False
 
-    ratio = (input_bytes - output_bytes) / input_bytes if input_bytes else 0
+    def request_cancel(signum: int, frame: FrameType | None) -> None:
+        """신호 처리기에서는 취소 요청만 표시한다."""
+        nonlocal interrupted
+        interrupted = True
+
+    def on_job_finished(job: Job, result: Result) -> None:
+        """한 줄 진행률을 지운 뒤 완료된 파일을 표시한다."""
+        if progress:
+            print(f"\r{' ' * (len(progress) + 2)}\r", end="")
+        print(_job_line(job, result))
+
+    def on_progress(done: int, total: int) -> None:
+        """터미널의 진행률 줄을 갱신하고 취소 요청을 전달한다."""
+        nonlocal progress
+        if interrupted:
+            manager.cancel()
+        if interactive or done == total:
+            progress = f"진행 {done}/{total} ({done / total:.0%})"
+            print(progress, end="" if done < total else "\n", flush=True)
+
+    try:
+        manager = JobManager(args.workers, on_progress=on_progress, on_job_finished=on_job_finished)
+    except ValueError as error:
+        parser.exit(2, f"{error}\n")
+
+    previous_handler = None
+    if current_thread() is main_thread():
+        previous_handler = signal.signal(signal.SIGINT, request_cancel)
+    try:
+        summary = manager.run(jobs)
+    finally:
+        if previous_handler is not None:
+            signal.signal(signal.SIGINT, previous_handler)
+
     print(
-        f"합계 | 성공 {successes}개, 실패 {failures}개 | "
-        f"{input_bytes / 1024:.2f} → {output_bytes / 1024:.2f} KB ({ratio:.1%} 절감)"
+        f"합계 | 성공 {summary.done}개, 실패 {summary.failed}개, 건너뜀 {summary.skipped}개 | "
+        f"{summary.input_bytes / 1024:.2f} → {summary.output_bytes / 1024:.2f} KB"
+        f" ({summary.ratio:.1%} 절감)"
     )
-    return int(failures > 0)
+    return 130 if interrupted else int(summary.failed > 0)
 
 
 if __name__ == "__main__":
+    freeze_support()
     raise SystemExit(main())

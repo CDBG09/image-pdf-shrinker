@@ -1,6 +1,7 @@
 """가상 샘플 폴더에서 압축 프리셋의 크기, 속도, 화질을 비교한다."""
 
 import argparse
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from statistics import mean
@@ -8,10 +9,10 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
-from app.cli import iter_folder_files
 from app.engine.reader import UnsupportedImageError, load_image
 from app.engine.transform import apply_orientation, resize_long_edge
-from app.jobs import PRESETS, compress_file, register_image_formats
+from app.jobs import PRESETS, JobManager, collect_jobs, compress_file, register_image_formats
+from app.jobs.collector import iter_folder_files
 
 
 def _window_ssim(left: bytes, right: bytes) -> float:
@@ -47,13 +48,50 @@ def approximate_ssim(reference: Image.Image, result: Image.Image) -> float:
     return mean(scores)
 
 
+def _measure_batch(folder: Path, workers: int | None) -> int:
+    """가상 이미지 100장의 균형 프리셋 일괄 처리 시간을 잰다."""
+    try:
+        manager = JobManager(workers)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+    with TemporaryDirectory() as temporary:
+        jobs = collect_jobs([folder], PRESETS["균형"], recursive=True, output_root=Path(temporary))[
+            :100
+        ]
+        if len(jobs) < 100:
+            print(
+                f"일괄 측정에는 지원 이미지 100장이 필요합니다 ({len(jobs)}장 발견).",
+                file=sys.stderr,
+            )
+            return 2
+        summary = manager.run(jobs)
+
+    print(f"균형 프리셋 | 프로세스 {min(manager.max_workers, summary.total)}개")
+    print(
+        f"{summary.total}장 | 완료 {summary.done}장 | 실패 {summary.failed}장 | "
+        f"건너뜀 {summary.skipped}장 | 총 {summary.elapsed_ms / 1000:.2f}초 | "
+        f"{summary.ratio:.1%} 절감"
+    )
+    return int(summary.done != 100)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """샘플을 프리셋별로 압축하고 평균 감소율, 시간과 SSIM을 출력한다."""
     parser = argparse.ArgumentParser(description="가상 샘플의 압축 프리셋을 비교합니다.")
     parser.add_argument("folder", type=Path, metavar="폴더", help="가상 이미지 샘플 폴더")
+    parser.add_argument(
+        "--batch", action="store_true", help="샘플 100장의 일괄 처리 시간을 측정합니다."
+    )
+    parser.add_argument("--workers", type=int, metavar="N", help="일괄 측정의 작업 프로세스 수")
     args = parser.parse_args(argv)
     if not args.folder.is_dir():
         parser.exit(2, "샘플 폴더를 찾을 수 없습니다.\n")
+    if args.batch:
+        return _measure_batch(args.folder, args.workers)
+    if args.workers is not None:
+        parser.exit(2, "--workers 옵션은 --batch와 함께 사용하세요.\n")
 
     register_image_formats()
     measurements = {name: [] for name in PRESETS}
