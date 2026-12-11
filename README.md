@@ -24,6 +24,61 @@ pytest -q
 
 테스트 이미지는 실행 중 임시 폴더에 생성됩니다.
 
+## Windows 설치 및 실행
+
+`image-shrinker-setup-0.1.0.exe`를 실행하면 현재 사용자 계정에 설치됩니다. 설치 후 시작 메뉴에서 **이미지 용량 줄이기**를 실행하세요. 바탕 화면 바로가기는 설치 중 선택할 수 있습니다. 제거는 Windows의 **설치된 앱**에서 할 수 있습니다.
+
+이 패키지는 Windows 10 1809 이상 또는 Windows 11의 x64 환경을 대상으로 합니다. 검증은 Windows 11에서 진행했습니다. [Qt 6.12 Windows 지원 범위](https://doc.qt.io/qt-6.12/windows.html)
+
+폴더형을 그대로 실행할 때는 `dist\onedir\image-shrinker` 폴더의 구성 전체를 유지하세요. 단일 파일형 `image-shrinker.exe`는 독립적으로 실행되며 시작할 때 임시 폴더에 포함 라이브러리를 풉니다. 배포할 때 [서드파티 고지](THIRD_PARTY_NOTICES.md)와 `licenses` 폴더를 함께 제공하세요.
+
+GUI의 `image-shrinker.exe`는 콘솔 창 없이 열립니다. 명령줄 처리에는 `image-shrinker-cli.exe`를 사용합니다. 분리된 CLI는 표준 출력, 종료 코드, Ctrl+C 취소를 유지하며 단일 파일형 CLI에 Qt를 묶을 필요가 없습니다.
+
+```powershell
+.\dist\onedir\image-shrinker\image-shrinker-cli.exe ".\사진 폴더" --recursive
+```
+
+## Windows 빌드
+
+Windows x64에서 위 개발 환경을 만든 뒤 [Inno Setup](https://jrsoftware.org/inno-setup/downloads)을 준비합니다. Inno Setup 6.7.4로 빌드를 검증했습니다. PowerShell에서 설치한 `ISCC.exe` 경로를 지정하세요. `ISCC.exe`가 `PATH`에 있으면 `-IsccPath`를 생략할 수 있습니다.
+
+```powershell
+$iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+.\scripts\build.ps1 -IsccPath $iscc
+.\scripts\build.ps1 -OneFile -IsccPath $iscc
+```
+
+빌드 스크립트는 가상환경에서 Ruff와 pytest를 실행하고, 실행 파일에 가상 JPEG·PNG·HEIC 3장을 넣어 AVIF 결과와 원본 보존을 확인합니다. 설치 프로그램의 버전은 `pyproject.toml`에서 가져옵니다.
+
+| 빌드 | 실행 파일 폴더 | 설치 프로그램 |
+| --- | --- | --- |
+| 기본 폴더형 | `dist\onedir\image-shrinker` | `dist\installer\image-shrinker-setup-0.1.0.exe` |
+| 단일 파일형 | `dist\onefile\image-shrinker` | `dist\installer\image-shrinker-setup-0.1.0-onefile.exe` |
+
+Windows x64에서 빌드한 0.1.0의 크기입니다. 빌드 환경과 라이브러리 버전에 따라 달라질 수 있습니다.
+
+| 빌드 | GUI EXE | CLI EXE | 설치 프로그램 |
+| --- | ---: | ---: | ---: |
+| 기본 폴더형 | 2.75 MiB | 2.70 MiB | 38.74 MiB |
+| 단일 파일형 | 56.91 MiB | 20.36 MiB | 78.53 MiB |
+
+기본 폴더형에서 `_internal`과 라이선스까지 포함한 전체 폴더는 154.21 MiB입니다.
+
+빌드 또는 설치된 CLI만 다시 확인하려면 개발 가상환경에서 실행 파일 경로를 넘깁니다.
+
+```powershell
+python .\scripts\smoke_build.py .\dist\onedir\image-shrinker\image-shrinker-cli.exe
+```
+
+이 빌드에는 코드 서명이 없어 다운로드한 실행 파일을 열 때 Windows SmartScreen 경고가 표시될 수 있습니다. [Microsoft의 SmartScreen 설명](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+
+### 별도 Windows PC 확인 항목
+
+- Python과 빌드 도구가 설치되지 않은 Windows x64에서 일반 사용자 계정으로 설치하고 시작 메뉴에서 실행합니다.
+- 바탕 화면 바로가기 선택을 바꿔 설치하고, 선택했을 때 바로가기가 생성되는지 봅니다.
+- 한글과 공백이 들어간 가상 폴더에서 JPEG·PNG·HEIC를 압축하고, `compressed`의 결과와 원본이 모두 열리는지 봅니다.
+- Windows의 **설치된 앱**에서 제거하고, 설치 파일과 바로가기가 정리되며 가상 원본과 압축 결과가 남아 있는지 봅니다.
+
 ## 단계별 개발 프롬프트
 
 Codex(또는 Claude Code)에 아래 파일을 순서대로 하나씩 붙여 넣어 진행한다.
