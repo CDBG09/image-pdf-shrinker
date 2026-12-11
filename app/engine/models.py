@@ -40,10 +40,12 @@ class Job:
 
 @dataclass
 class Result:
-    """한 작업의 입출력 용량, 비율, 처리 시간과 오류."""
+    """한 작업의 입출력 용량, 감소율(0~1), 처리 시간과 오류."""
 
     input_bytes: int
     output_bytes: int
     ratio: float
     elapsed_ms: float
     error: str | None = None
+    output_path: Path | None = None
+    used_original: bool = False

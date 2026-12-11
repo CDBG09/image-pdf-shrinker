@@ -32,6 +32,8 @@ def oriented_jpeg(tmp_path: Path) -> Path:
     ImageDraw.Draw(image).rectangle((0, 0, 39, 29), fill="red")
     exif = image.getexif()
     exif[ExifTags.Base.Orientation] = 6
+    exif[ExifTags.Base.Make] = "Sample Camera"
+    exif[ExifTags.IFD.Exif] = {ExifTags.Base.DateTimeOriginal: "2000:01:01 00:00:00"}
     coordinates = (IFDRational(0), IFDRational(0), IFDRational(0))
     exif[ExifTags.IFD.GPSInfo] = {
         ExifTags.GPS.GPSLatitudeRef: "N",
