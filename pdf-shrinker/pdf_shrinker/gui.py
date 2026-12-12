@@ -1,5 +1,6 @@
 """PDF 선택, 압축 설정과 결과를 표시하는 Windows 화면."""
 
+import json
 import os
 import re
 import subprocess
@@ -14,8 +15,12 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QDragEnterEvent,
+    QDragLeaveEvent,
     QDropEvent,
+    QIcon,
     QKeySequence,
+    QPainter,
+    QPaintEvent,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -24,6 +29,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QTableWidget,
@@ -35,6 +41,8 @@ from PySide6.QtWidgets import (
 from pdf_shrinker.engine import PRESETS, Preset, Result, compress
 
 DEFAULT_PRESET = 1
+ICON = Path(__file__).resolve().parent / "assets" / "app.ico"
+EMPTY_HINT = "PDF나 폴더를 끌어다 놓거나 위의 버튼으로 추가하세요"
 # 이 프로그램이 만든 결과 파일 이름 (예: "보고서_압축.pdf", "보고서_압축 (2).pdf").
 _RESULT_NAME = re.compile(r"_압축(?: \(\d+\))?$")
 
@@ -86,9 +94,10 @@ def result_help(result: Result) -> str:
 STYLE = """
 QWidget#window { background: #f7f8fc; color: #1c233a; }
 QWidget { font-size: 13px; }
-QLabel#title { font-size: 30px; font-weight: 700; }
+QLabel#title { font-size: 22px; font-weight: 700; }
 QLabel#subtitle, QLabel#detail { color: #4d5873; }
 QWidget#drop { background: #eeefff; border: 1px dashed #8479ca; border-radius: 12px; }
+QWidget#drop[active="true"] { background: #ddd8ff; border: 2px solid #5139aa; }
 QLabel#dropText { color: #322466; font-size: 16px; font-weight: 600; }
 QPushButton, QComboBox { background: white; border: 1px solid #c8cede; border-radius: 7px;
                        padding: 7px 13px; min-height: 20px; }
@@ -106,8 +115,8 @@ QTableWidget::item { border: 0; padding: 0 6px; }
 QTableWidget::item:selected { background: #e3e1fc; color: #22143f; }
 QHeaderView::section { background: #eff1f8; color: #3a4561; border: 0;
                        padding: 8px; font-weight: 600; }
-QProgressBar { background: #e5e8f3; border: 0; border-radius: 3px; }
-QProgressBar::chunk { background: #634bc0; border-radius: 3px; }
+QProgressBar { background: #e5e8f3; border: 0; border-radius: 4px; }
+QProgressBar::chunk { background: #634bc0; border-radius: 4px; }
 """
 
 
@@ -170,10 +179,61 @@ def is_result_name(path: Path) -> bool:
     return bool(_RESULT_NAME.search(path.stem))
 
 
-def _expand(paths: Iterable[Path]) -> tuple[list[Path], int]:
-    """폴더는 하위 폴더까지 PDF를 찾아 펼친다. 폴더 안의 압축 결과 파일은 제외한 개수를 센다."""
+def default_settings_path() -> Path:
+    """설정 파일 위치. Windows에서는 %APPDATA%\\PDF-Shrinker\\settings.json."""
+    base = os.environ.get("APPDATA")
+    return (Path(base) if base else Path.home() / ".config") / "PDF-Shrinker" / "settings.json"
+
+
+def load_settings(path: Path) -> tuple[int, Path | None]:
+    """저장해 둔 압축 방식 번호와 저장 폴더를 읽는다. 없거나 잘못되었으면 기본값."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return DEFAULT_PRESET, None
+    if not isinstance(data, dict):
+        return DEFAULT_PRESET, None
+    preset = data.get("preset")
+    if not isinstance(preset, int) or not 0 <= preset < len(PRESETS):
+        preset = DEFAULT_PRESET
+    folder = data.get("output_dir")
+    output_dir = Path(folder) if isinstance(folder, str) and folder else None
+    if output_dir is not None and not output_dir.is_dir():
+        output_dir = None
+    return preset, output_dir
+
+
+def save_settings(path: Path, preset: int, output_dir: Path | None) -> None:
+    """압축 방식 번호와 저장 폴더만 저장한다. 실패해도 프로그램 동작에는 영향이 없다."""
+    data = {"preset": preset, "output_dir": str(output_dir) if output_dir else None}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+class FileTable(QTableWidget):
+    """비어 있을 때 추가 방법을 가운데에 안내하는 파일 표."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """행이 없으면 안내 문구를 그린다."""
+        super().paintEvent(event)
+        if self.rowCount() == 0:
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor("#7a849c"))
+            painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, EMPTY_HINT)
+            painter.end()
+
+
+def _expand(paths: Iterable[Path]) -> tuple[list[Path], int, int]:
+    """폴더는 하위 폴더까지 PDF를 찾아 펼친다.
+
+    (찾은 PDF, 폴더 속 압축 결과라 뺀 개수, 직접 넣었지만 PDF가 아니라 뺀 개수)를 돌려준다.
+    """
     found: list[Path] = []
     excluded = 0
+    ignored = 0
     for path in paths:
         if path.is_dir():
             for child in sorted(path.rglob("*")):
@@ -184,19 +244,25 @@ def _expand(paths: Iterable[Path]) -> tuple[list[Path], int]:
                         found.append(child)
         elif path.suffix.lower() == ".pdf":
             found.append(path)
-    return found, excluded
+        else:
+            ignored += 1
+    return found, excluded, ignored
 
 
 class Window(QWidget):
     """한국어 드래그 앤 드롭 압축 화면."""
 
-    def __init__(self) -> None:
-        """파일 목록, 압축 옵션과 작업 버튼을 배치한다."""
+    def __init__(self, settings_path: Path | None = None) -> None:
+        """파일 목록, 압축 옵션과 작업 버튼을 배치한다. 마지막 설정을 불러온다."""
         super().__init__()
         self.setObjectName("window")
         self.setWindowTitle("PDF 용량 줄이기")
+        if ICON.is_file():
+            self.setWindowIcon(QIcon(str(ICON)))
+        self.settings_path = settings_path or default_settings_path()
+        saved_preset, saved_dir = load_settings(self.settings_path)
         self.setAcceptDrops(True)
-        self.setMinimumSize(660, 540)
+        self.setMinimumSize(660, 560)
         self.resize(780, 620)
         self.setStyleSheet(STYLE)
         self.paths: list[Path] = []
@@ -213,7 +279,7 @@ class Window(QWidget):
             QLabel("내 PC에서만 압축하고 원본은 그대로 둡니다.", objectName="subtitle")
         )
 
-        drop = QWidget(objectName="drop")
+        drop = self.drop = QWidget(objectName="drop")
         drop_layout = QHBoxLayout(drop)
         drop_layout.setContentsMargins(17, 14, 17, 14)
         drop_layout.addWidget(
@@ -222,9 +288,13 @@ class Window(QWidget):
         self.select = QPushButton("파일 선택")
         self.select.clicked.connect(self._pick_files)
         drop_layout.addWidget(self.select)
+        self.select_folder = QPushButton("폴더 추가")
+        self.select_folder.setToolTip("폴더와 하위 폴더 속 PDF를 모두 추가합니다.")
+        self.select_folder.clicked.connect(self._pick_folder)
+        drop_layout.addWidget(self.select_folder)
         layout.addWidget(drop)
 
-        self.table = QTableWidget(0, 4)
+        self.table = FileTable(0, 4)
         self.table.setAccessibleName("PDF 목록")
         self.table.setHorizontalHeaderLabels(["파일", "원본 용량", "압축 후", "상태"])
         self.table.verticalHeader().hide()
@@ -250,13 +320,15 @@ class Window(QWidget):
         options = QHBoxLayout()
         self.preset = QComboBox()
         self.preset.addItems([preset.label for preset in PRESETS])
-        self.preset.setCurrentIndex(DEFAULT_PRESET)
+        for index, preset in enumerate(PRESETS):
+            self.preset.setItemData(index, preset.description, Qt.ItemDataRole.ToolTipRole)
+        self.preset.setCurrentIndex(saved_preset)
         preset_label = QLabel("압축 방식")
         preset_label.setBuddy(self.preset)
         self.preset.setAccessibleName("압축 방식")
         options.addWidget(preset_label)
         options.addWidget(self.preset)
-        self.detail = QLabel(PRESETS[DEFAULT_PRESET].description, objectName="detail")
+        self.detail = QLabel(PRESETS[saved_preset].description, objectName="detail")
         self.detail.setWordWrap(True)
         self.preset.currentIndexChanged.connect(self._set_preset_detail)
         options.addWidget(self.detail, 1)
@@ -270,7 +342,8 @@ class Window(QWidget):
         self.choose_dir = QPushButton("폴더 선택…")
         self.choose_dir.clicked.connect(self._pick_output_dir)
         location.addWidget(self.choose_dir)
-        self.reset_dir = QPushButton("원본 옆")
+        self.reset_dir = QPushButton("기본 위치로")
+        self.reset_dir.setToolTip("결과를 원본 PDF와 같은 폴더에 저장합니다.")
         self.reset_dir.clicked.connect(lambda: self._set_output_dir(None))
         location.addWidget(self.reset_dir)
         layout.addLayout(location)
@@ -278,7 +351,8 @@ class Window(QWidget):
         self.progress = QProgressBar()
         self.progress.setAccessibleName("압축 진행률")
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(6)
+        self.progress.setFixedHeight(8)
+        self.progress.hide()
         layout.addWidget(self.progress)
 
         # 요약은 길어질 수 있어 버튼 줄과 나눠 한 줄을 따로 쓴다.
@@ -310,21 +384,29 @@ class Window(QWidget):
         self.start.clicked.connect(self._start)
         actions.addWidget(self.start)
         layout.addLayout(actions)
-        self._set_output_dir(None)
+        self._set_output_dir(saved_dir)
+        self.preset.currentIndexChanged.connect(self._save_settings)
+
+    def _set_drop_active(self, active: bool) -> None:
+        """끌어다 놓는 동안 놓기 영역을 강조한다."""
+        self.drop.setProperty("active", active)
+        self.drop.style().unpolish(self.drop)
+        self.drop.style().polish(self.drop)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """로컬 PDF나 폴더가 포함된 드롭을 받는다."""
-        if self.batch is None and any(
-            url.isLocalFile()
-            and (
-                Path(url.toLocalFile()).suffix.lower() == ".pdf" or Path(url.toLocalFile()).is_dir()
-            )
-            for url in event.mimeData().urls()
-        ):
+        """로컬 파일이나 폴더 드롭을 받는다. PDF가 아닌 파일은 놓은 뒤 안내하고 뺀다."""
+        if self.batch is None and any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
+            self._set_drop_active(True)
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        """창 밖으로 나가면 강조를 끈다."""
+        self._set_drop_active(False)
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
         """드롭한 PDF와 폴더 속 PDF를 처리 목록에 추가한다."""
+        self._set_drop_active(False)
         if self.batch is None:
             self._add(
                 [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
@@ -332,13 +414,35 @@ class Window(QWidget):
             event.acceptProposedAction()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """처리 중이면 중지를 요청하고 작업이 멈춘 뒤 창을 닫는다."""
+        """처리 중이면 확인을 받은 뒤 중지하고, 작업이 멈추면 창을 닫는다."""
         if self.batch is None:
+            self._save_settings()
             event.accept()
-        else:
+            return
+        event.ignore()
+        if self.batch.isInterruptionRequested():
+            return
+        answer = QMessageBox.question(
+            self,
+            "압축 중",
+            "아직 압축 중입니다. 중지하고 창을 닫을까요?\n"
+            "처리 중인 파일은 저장되지 않고, 원본은 그대로 남습니다.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes and self.batch is not None:
             self.batch.finished.connect(self.close)
             self._stop()
-            event.ignore()
+
+    def _save_settings(self) -> None:
+        """현재 압축 방식과 저장 폴더를 다음 실행을 위해 저장한다."""
+        save_settings(self.settings_path, self.preset.currentIndex(), self.output_dir)
+
+    def _pick_folder(self) -> None:
+        """폴더를 골라 그 안의 PDF를 하위 폴더까지 추가한다."""
+        folder = QFileDialog.getExistingDirectory(self, "PDF가 있는 폴더 선택")
+        if folder:
+            self._add([Path(folder)])
 
     def _pick_files(self) -> None:
         """파일 선택 창을 열고 선택 항목을 추가한다."""
@@ -355,19 +459,23 @@ class Window(QWidget):
     def _set_output_dir(self, folder: Path | None) -> None:
         """저장 위치를 바꾸고 표시한다. None이면 원본 옆에 저장한다."""
         self.output_dir = folder
-        self.location.setText(str(folder) if folder else "원본 옆 (같은 폴더)")
+        where = str(folder) if folder else "원본 PDF와 같은 폴더"
+        self.location.setText(f"{where}\n'파일 이름_압축.pdf'로 저장 · 원본은 그대로")
         self.location.setToolTip(str(folder) if folder else "")
         self._sync_buttons()
+        self._save_settings()
 
     def _add(self, paths: list[Path]) -> None:
         """중복과 미지원 파일을 제외한 PDF를 표시한다. 폴더는 펼친다."""
-        found, excluded = _expand(paths)
+        found, excluded, ignored = _expand(paths)
         known = {_key(path) for path in self.paths}
         added = 0
+        duplicates = 0
         for path in found:
             path = path.resolve()
             key = _key(path)
             if key in known:
+                duplicates += 1
                 continue
             known.add(key)
             row = len(self.paths)
@@ -384,11 +492,18 @@ class Window(QWidget):
             self.table.setItem(row, 1, QTableWidgetItem(size))
             self._write_row(row, "", "대기")
             added += 1
-        if added or excluded:
-            text = f"PDF {len(self.paths)}개"
+        if paths:
+            notes = [f"PDF {len(self.paths)}개"] if self.paths else []
+            if not added:
+                notes.append("새로 추가한 PDF가 없습니다")
+            if duplicates:
+                notes.append(f"이미 목록에 있는 {duplicates}개 제외")
+            if ignored:
+                notes.append(f"PDF가 아닌 파일 {ignored}개 제외")
             if excluded:
-                text += f" · 폴더 속 압축 결과 {excluded}개 제외"
-            self.summary.setText(text)
+                notes.append(f"폴더 속 압축 결과 {excluded}개 제외")
+            self.summary.setText(" · ".join(notes))
+        self.table.viewport().update()
         self._sync_buttons()
 
     def _write_row(
@@ -431,6 +546,7 @@ class Window(QWidget):
         self.results.clear()
         self.table.setRowCount(0)
         self.progress.reset()
+        self.progress.hide()
         self.summary.setText("PDF를 추가하세요.")
         self._sync_buttons()
 
@@ -443,6 +559,7 @@ class Window(QWidget):
         """작업 상태와 목록 선택에 맞춰 조작을 제한한다."""
         idle = self.batch is None
         self.select.setEnabled(idle)
+        self.select_folder.setEnabled(idle)
         self.preset.setEnabled(idle)
         self.choose_dir.setEnabled(idle)
         self.reset_dir.setEnabled(idle and self.output_dir is not None)
@@ -472,7 +589,8 @@ class Window(QWidget):
             self._write_row(row, "", "대기")
         self.progress.setRange(0, len(self.paths) * 100)
         self.progress.setValue(0)
-        self.summary.setText("압축 중…")
+        self.progress.show()
+        self.summary.setText("압축 준비 중…")
         self.batch = Batch(tasks, PRESETS[self.preset.currentIndex()], self.output_dir, self)
         self.batch.processing.connect(self._processing)
         self.batch.file_progress.connect(self._file_progress)
@@ -493,6 +611,10 @@ class Window(QWidget):
     def _processing(self, row: int) -> None:
         """현재 처리 중인 행을 표시한다."""
         self._write_row(row, "", "압축 중…")
+        if not self.batch or not self.batch.isInterruptionRequested():
+            self.summary.setText(
+                f"압축 중… {row + 1} / {len(self.paths)}개 · {self.paths[row].name}"
+            )
 
     def _file_progress(self, row: int, percent: int) -> None:
         """처리 중인 파일의 진행률을 전체 진행 막대와 상태 칸에 반영한다."""

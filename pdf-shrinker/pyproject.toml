@@ -17,6 +17,9 @@ build = ["pyinstaller"]
 [tool.setuptools.packages.find]
 include = ["pdf_shrinker"]
 
+[tool.setuptools.package-data]
+pdf_shrinker = ["assets/*.ico"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

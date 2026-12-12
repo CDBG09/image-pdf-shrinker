@@ -1,5 +1,6 @@
 """파일 선택에서 압축 결과 표시까지 확인한다."""
 
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
@@ -153,3 +154,107 @@ def test_open_folder_uses_result_location(qtbot, sample_pdf: Path, monkeypatch) 
     window.table.selectRow(0)
     window.table.cellDoubleClicked.emit(0, 0)
     assert Path(opened[-1]) == window.results[0].output
+
+
+def test_settings_are_remembered(qtbot, settings_file: Path, tmp_path: Path) -> None:
+    """압축 방식과 저장 폴더만 저장하고, 다음 실행 때 다시 불러온다."""
+    import json
+
+    output_dir = tmp_path / "결과 모음"
+    output_dir.mkdir()
+    window = Window()
+    qtbot.addWidget(window)
+    window.preset.setCurrentIndex(2)
+    window._set_output_dir(output_dir)
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "preset": 2,
+        "output_dir": str(output_dir),
+    }
+
+    again = Window()
+    qtbot.addWidget(again)
+    assert again.preset.currentIndex() == 2
+    assert again.output_dir == output_dir
+
+    output_dir.rmdir()
+    settings_file.write_text("{망가진 내용", encoding="utf-8")
+    fallback = Window()
+    qtbot.addWidget(fallback)
+    assert fallback.preset.currentIndex() == 1
+    assert fallback.output_dir is None
+
+
+def test_add_feedback_and_folder_button(qtbot, sample_pdf: Path, monkeypatch) -> None:
+    """PDF가 아닌 파일·중복은 이유와 함께 빼고, 폴더 추가 버튼으로 폴더를 넣는다."""
+    from pdf_shrinker import gui
+
+    note = sample_pdf.with_name("메모.txt")
+    note.write_text("가상", encoding="utf-8")
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([note])
+    assert window.table.rowCount() == 0
+    assert "PDF가 아닌 파일 1개 제외" in window.summary.text()
+
+    monkeypatch.setattr(
+        gui.QFileDialog, "getExistingDirectory", lambda *args: str(sample_pdf.parent)
+    )
+    qtbot.mouseClick(window.select_folder, Qt.MouseButton.LeftButton)
+    assert window.paths == [sample_pdf.resolve()]
+    window._add([sample_pdf])
+    assert "이미 목록에 있는 1개 제외" in window.summary.text()
+
+
+def test_drop_highlight_and_progress_count(qtbot, sample_pdf: Path) -> None:
+    """끌어오는 동안 놓기 영역을 강조하고, 처리 중에는 몇 번째 파일인지 보여 준다."""
+    window = Window()
+    qtbot.addWidget(window)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(sample_pdf))])
+    args = (
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    window.dragEnterEvent(QDragEnterEvent(QPointF(5, 5), *args))
+    assert window.drop.property("active") is True
+    window.dropEvent(QDropEvent(QPointF(5, 5), *args))
+    assert window.drop.property("active") is False
+
+    seen: list[str] = []
+    window._start()
+    window.batch.processing.connect(lambda _row: seen.append(window.summary.text()))
+    qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+    assert any("1 / 1개" in text for text in seen)
+
+
+def test_close_while_running_asks_first(qtbot, sample_pdf: Path, monkeypatch) -> None:
+    """처리 중에 창을 닫으면 먼저 묻고, 아니요를 고르면 계속 처리한다."""
+    from pdf_shrinker import gui
+
+    answers = [gui.QMessageBox.StandardButton.No, gui.QMessageBox.StandardButton.Yes]
+    asked: list[str] = []
+
+    def question(*args, **kwargs):
+        asked.append(args[2])
+        return answers.pop(0)
+
+    def slow(path: Path, preset, *, cancelled, **options):
+        while not cancelled():
+            time.sleep(0.01)
+        return gui.Result("중지됨")
+
+    monkeypatch.setattr(gui.QMessageBox, "question", question)
+    monkeypatch.setattr(gui, "compress", slow)
+    window = Window()
+    qtbot.addWidget(window)
+    window.show()
+    window._add([sample_pdf])
+    window._start()
+    window.close()
+    assert window.isVisible() and window.batch is not None
+    assert not window.batch.isInterruptionRequested()
+    window.close()
+    assert len(asked) == 2
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=20000)

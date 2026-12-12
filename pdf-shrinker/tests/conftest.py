@@ -31,3 +31,11 @@ def sample_pdf(tmp_path: Path) -> Path:
     path = folder / "압축 시험.pdf"
     path.write_bytes(pdf.getvalue())
     return path
+
+
+@pytest.fixture(autouse=True)
+def settings_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """테스트가 실제 사용자 설정 파일을 건드리지 않도록 임시 위치로 바꾼다."""
+    path = tmp_path / "설정" / "settings.json"
+    monkeypatch.setattr("pdf_shrinker.gui.default_settings_path", lambda: path)
+    return path

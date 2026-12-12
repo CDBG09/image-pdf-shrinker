@@ -10,6 +10,8 @@ root = Path(SPECPATH).resolve().parent
 windows = Path(os.environ["SystemRoot"])
 os.environ["PATH"] = os.pathsep.join(map(str, (Path(sys.executable).parent, windows / "System32", windows)))
 datas, binaries = collect_delvewheel_libs_directory("pikepdf")
+icon = root / "pdf_shrinker" / "assets" / "app.ico"
+datas = [*datas, (str(icon), "pdf_shrinker/assets")]
 analysis = Analysis(
     [str(root / "pdf_shrinker" / "__main__.py")],
     pathex=[str(root)],
@@ -28,5 +30,6 @@ exe = EXE(
     analysis.datas,
     name="PDF-Shrinker",
     console=False,
+    icon=str(icon),
     upx=False,
 )
