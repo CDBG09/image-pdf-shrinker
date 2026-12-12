@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 from PIL import ExifTags, Image
+from PIL.TiffImagePlugin import IFDRational
 
 from app.engine.models import CompressOptions, MetadataMode, SaveMode
-from app.engine.pipeline import compress_file
+from app.engine.pipeline import METADATA_WARNING, compress_file, estimate_file
 from app.engine.presets import PRESETS
 
 
@@ -142,3 +143,43 @@ def test_multi_picture_jpeg_is_compressed(tmp_path: Path) -> None:
     assert result.output_path == tmp_path / "compressed" / "IMG_0001.jpg"
     with Image.open(result.output_path) as image:
         assert image.format == "JPEG" and image.size == (1600, 1200)
+
+
+def _optimized_gps_jpeg(path: Path) -> Path:
+    """다시 압축해도 작아지지 않도록 낮은 품질로 저장한 가상 GPS JPEG를 만든다."""
+    exif = Image.Exif()
+    exif[ExifTags.Base.Make] = "Sample Camera"
+    zero = (IFDRational(0), IFDRational(0), IFDRational(0))
+    exif[ExifTags.IFD.GPSInfo] = {
+        ExifTags.GPS.GPSLatitudeRef: "N",
+        ExifTags.GPS.GPSLatitude: zero,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (80, 60), "green").save(path, quality=30, optimize=True, exif=exif)
+    return path
+
+
+@pytest.mark.parametrize("mode", ["folder", "overwrite"])
+@pytest.mark.parametrize("policy", ["strip_all", "strip_gps", "keep"])
+def test_original_with_metadata_strip_warns(
+    tmp_path: Path, mode: SaveMode, policy: MetadataMode
+) -> None:
+    """원본을 그대로 쓰면 요청한 메타데이터 제거가 빠졌다고 경고한다."""
+    source = _optimized_gps_jpeg(tmp_path / "가상 사진 폴더" / "위치.jpg")
+    options = CompressOptions(quality=100, max_long_edge=None, metadata=policy, save_mode=mode)
+    result = compress_file(source, options)
+    assert result.error is None and result.used_original
+    with Image.open(result.output_path) as image:
+        assert ExifTags.IFD.GPSInfo in image.getexif()
+    if policy == "keep":
+        assert result.warning is None
+    else:
+        assert result.warning == METADATA_WARNING
+    estimate = estimate_file(source, options)
+    assert estimate.used_original and estimate.warning == result.warning
+
+
+def test_compressed_result_has_no_metadata_warning(oriented_jpeg: Path) -> None:
+    """실제로 다시 인코딩한 결과에는 메타데이터 경고를 붙이지 않는다."""
+    result = compress_file(oriented_jpeg, CompressOptions(metadata="strip_gps"))
+    assert not result.used_original and result.warning is None

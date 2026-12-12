@@ -51,6 +51,7 @@ JOB_STATES = {
     "failed": "실패",
 }
 ORIGINAL_USED = "압축 결과가 더 작지 않아 원본을 보존했습니다."
+DONE_WITH_WARNING = "완료 (확인 필요)"
 MISSING = "—"
 
 # 5-1 출력 포맷

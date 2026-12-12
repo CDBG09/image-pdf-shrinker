@@ -218,3 +218,22 @@ def test_cancel_before_worker_starts(
     assert window.model.index(0, 6).data() == strings.JOB_STATES["skipped"]
     assert window.start_button.isEnabled()
     assert not (small_jpeg.parent / "compressed").exists()
+
+
+def test_status_shows_metadata_warning(qtbot: QtBot, tmp_path: Path) -> None:
+    """원본을 써서 메타데이터 제거가 빠지면 상태 칸과 설명에 경고를 보인다."""
+    from app.gui.file_model import FileTableModel
+    from app.jobs import METADATA_WARNING, CompressOptions, Job, Result
+
+    model = FileTableModel()
+    paths = [tmp_path / "가상 사진" / "경고.jpg", tmp_path / "가상 사진" / "정상.jpg"]
+    model.append_inputs([(path, Job(path, path, CompressOptions())) for path in paths])
+    warned = Result(100, 100, 0.0, 1, used_original=True, warning=METADATA_WARNING)
+    kept = Result(100, 100, 0.0, 1, used_original=True)
+    model.mark_job(paths[0], "done", warned)
+    model.mark_job(paths[1], "done", kept)
+
+    assert model.index(0, 6).data() == strings.DONE_WITH_WARNING
+    assert model.index(0, 6).data(Qt.ItemDataRole.ToolTipRole) == METADATA_WARNING
+    assert model.index(1, 6).data() == strings.JOB_STATES["done"]
+    assert model.index(1, 6).data(Qt.ItemDataRole.ToolTipRole) == strings.ORIGINAL_USED

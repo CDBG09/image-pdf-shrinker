@@ -90,6 +90,8 @@ def _job_line(job: Job, result: Result) -> str:
     marker = ""
     if result.used_original:
         marker = " | 원본 유지" if job.options.save_mode == "overwrite" else " | 원본 복사"
+    if result.warning:
+        marker += " | 경고: " + " / ".join(result.warning.splitlines())
     return (
         f"{name} | {result.input_bytes / 1024:.2f} → {result.output_bytes / 1024:.2f} KB"
         f" ({result.ratio:.1%} 절감){marker}"

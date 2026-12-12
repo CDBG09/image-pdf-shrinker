@@ -7,11 +7,12 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 
 from app.gui import strings
-from app.jobs import CompressOptions, ImagePreview, Job, JobStatus, Result
+from app.jobs import METADATA_WARNING, CompressOptions, ImagePreview, Job, JobStatus, Result
 
 _NAME = 1
 _STATUS = 6
 _STATE_COLORS = {"done": "#006453", "failed": "#a22c38", "running": "#075c84"}
+_WARNING_COLOR = "#8a5a00"
 _ROOT_INDEX = QModelIndex()
 
 
@@ -65,20 +66,22 @@ class FileTableModel(QAbstractTableModel):
         column = index.column()
         if role == Qt.ItemDataRole.DecorationRole:
             return row.thumbnail if column == 0 else None
-        if (
-            role == Qt.ItemDataRole.ForegroundRole
-            and column == _STATUS
-            and row.status in _STATE_COLORS
-        ):
-            return QColor(_STATE_COLORS[row.status])
+        warned = row.status == "done" and row.result is not None and bool(row.result.warning)
+        if role == Qt.ItemDataRole.ForegroundRole and column == _STATUS:
+            if warned:
+                return QColor(_WARNING_COLOR)
+            if row.status in _STATE_COLORS:
+                return QColor(_STATE_COLORS[row.status])
         if role == Qt.ItemDataRole.TextAlignmentRole and column != _NAME:
             return Qt.AlignmentFlag.AlignCenter
         if role == Qt.ItemDataRole.ToolTipRole:
             if column == _STATUS and row.result is not None:
                 if row.result.error:
                     return row.result.error
-                notes = [row.result.warning] if row.result.warning else []
-                if row.result.used_original:
+                warning = row.result.warning or ""
+                notes = [warning] if warning else []
+                # 메타데이터 경고가 이미 원본 사용을 알리므로 같은 안내를 반복하지 않는다.
+                if row.result.used_original and METADATA_WARNING not in warning:
                     notes.append(strings.ORIGINAL_USED)
                 if self.compare_paths(index.row()) is not None:
                     notes.append(strings.COMPARE_TOOLTIP)
@@ -99,7 +102,7 @@ class FileTableModel(QAbstractTableModel):
             strings.file_size(row.input_bytes),
             strings.file_size(result.output_bytes if result else None),
             f"{result.ratio:.1%}" if result else strings.MISSING,
-            strings.JOB_STATES[row.status],
+            strings.DONE_WITH_WARNING if warned else strings.JOB_STATES[row.status],
         )[column]
 
     def existing_keys(self) -> set[Path]:

@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from app.cli import _job_line, main
-from app.jobs import Job, Result
+from app.jobs import CompressOptions, Job, Result
 
 
 def test_cli_preserves_subfolders_and_continues_on_error(
@@ -76,3 +76,11 @@ def test_cli_interrupt_cancels_waiting_files(
     output = small_jpeg.parent / "compressed"
     assert (output / small_jpeg.name).is_file()
     assert not (output / second.name).exists()
+
+
+def test_cli_line_shows_warning(tmp_path: Path) -> None:
+    """경고가 있으면 파일 줄 끝에 한 줄로 이어 표시한다."""
+    job = Job(tmp_path / "가상.jpg", tmp_path / "out.jpg", CompressOptions())
+    job.status = "done"
+    result = Result(1024, 1024, 0.0, 1, used_original=True, warning="첫째\n둘째")
+    assert _job_line(job, result).endswith("| 원본 복사 | 경고: 첫째 / 둘째")

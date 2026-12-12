@@ -27,6 +27,9 @@ MAX_QUALITY_STEPS = 7
 MAX_SHRINK_STEPS = 3
 SHRINK_FACTOR = 0.85
 TARGET_WARNING = "목표 용량까지 줄이지 못해 가장 작게 압축한 결과를 저장했습니다."
+METADATA_WARNING = (
+    "용량이 줄지 않아 원본을 사용했습니다. 선택한 메타데이터 제거가 적용되지 않았습니다."
+)
 
 
 def _search_quality(
@@ -121,8 +124,14 @@ def _process(
             output_bytes = input_bytes if used_original else len(data)
             ratio = (input_bytes - output_bytes) / input_bytes if input_bytes else 0.0
             result = Result(input_bytes, output_bytes, ratio, 0, used_original=used_original)
+        warnings = []
         if target is not None and result.output_bytes > target:
-            result.warning = TARGET_WARNING
+            warnings.append(TARGET_WARNING)
+        if result.used_original and options.metadata != "keep":
+            # 원본 바이트를 그대로 쓰면 GPS·EXIF도 그대로 남는다.
+            warnings.append(METADATA_WARNING)
+        if warnings:
+            result.warning = "\n".join(warnings)
     except UnsupportedImageError as error:
         _log.info("건너뛴 파일: %s (%s)", input_path, error)
         result = Result(input_bytes, 0, 0.0, 0, error=str(error))
