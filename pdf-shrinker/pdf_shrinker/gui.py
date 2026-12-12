@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pdf_shrinker.engine import PRESETS, Preset, Result, compress
+from pdf_shrinker.engine import PRESETS, FileStamp, Preset, Result, compress
 
 DEFAULT_PRESET = 1
 ICON = Path(__file__).resolve().parent / "assets" / "app.ico"
@@ -129,12 +129,12 @@ class Batch(QThread):
 
     def __init__(
         self,
-        tasks: tuple[tuple[Path, Path | None], ...],
+        tasks: tuple[tuple[Path, Path | None, FileStamp | None], ...],
         preset: Preset,
         output_dir: Path | None,
         parent: QWidget,
     ) -> None:
-        """처리할 (파일, 바꿀 이전 결과) 목록과 압축 설정을 고정한다."""
+        """처리할 (파일, 바꿀 이전 결과, 그 결과의 크기·수정 시각) 목록과 설정을 고정한다."""
         super().__init__(parent)
         self.tasks = tasks
         self.preset = preset
@@ -142,7 +142,7 @@ class Batch(QThread):
 
     def run(self) -> None:
         """파일을 차례로 처리한다. 중지 요청은 파일 안에서도 확인한다."""
-        for row, (path, replace) in enumerate(self.tasks):
+        for row, (path, replace, stamp) in enumerate(self.tasks):
             if self.isInterruptionRequested():
                 break
             self.processing.emit(row)
@@ -152,6 +152,7 @@ class Batch(QThread):
                     self.preset,
                     output_dir=self.output_dir,
                     replace=replace,
+                    replace_stamp=stamp,
                     progress=lambda percent, row=row: self.file_progress.emit(row, percent),
                     cancelled=self.isInterruptionRequested,
                 )
@@ -571,19 +572,28 @@ class Window(QWidget):
         self.open_result.setEnabled(result is not None and result.output is not None)
         self.open_folder.setEnabled(self._result_folder() is not None)
 
-    def _replace_target(self, row: int) -> Path | None:
-        """다시 압축할 때 덮어쓸 이전 결과. 같은 저장 위치에 남아 있을 때만 쓴다."""
+    def _replace_target(self, row: int, inputs: set[str]) -> tuple[Path | None, FileStamp | None]:
+        """다시 압축할 때 덮어쓸 이전 결과와 그 크기·수정 시각.
+
+        같은 저장 위치에 남아 있고 이번 목록의 입력 파일이 아닐 때만 쓴다. 결과가 그 뒤로
+        바뀌었는지는 엔진이 저장 직전에 stamp로 다시 확인한다.
+        """
         previous = self.results[row]
         if previous is None or previous.output is None:
-            return None
+            return None, None
         directory = self.output_dir or self.paths[row].parent
         if previous.output.parent != directory or not previous.output.is_file():
-            return None
-        return previous.output
+            return None, None
+        if _key(previous.output) in inputs:
+            return None, None
+        return previous.output, previous.stamp
 
     def _start(self) -> None:
         """현재 목록의 압축을 백그라운드에서 시작한다."""
-        tasks = tuple((path, self._replace_target(row)) for row, path in enumerate(self.paths))
+        inputs = {_key(path) for path in self.paths}
+        tasks = tuple(
+            (path, *self._replace_target(row, inputs)) for row, path in enumerate(self.paths)
+        )
         self.results = [None] * len(self.paths)
         for row in range(len(self.paths)):
             self._write_row(row, "", "대기")

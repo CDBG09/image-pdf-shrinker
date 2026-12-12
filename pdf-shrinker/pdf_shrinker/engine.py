@@ -55,6 +55,8 @@ MAX_FLATE_TO_JPEG_RATIO = 0.5
 # 표시 크기 계산에 쓰는 PDF 행렬 (a, b, c, d, e, f).
 Matrix = tuple[float, float, float, float, float, float]
 _IDENTITY: Matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+# 이전 결과가 그 뒤로 바뀌지 않았는지 확인하는 (크기, 수정 시각 ns).
+FileStamp = tuple[int, int]
 _MAX_FORM_DEPTH = 12
 
 
@@ -66,6 +68,7 @@ class Result:
     input_bytes: int = 0
     output_bytes: int | None = None
     output: Path | None = None
+    stamp: FileStamp | None = None
 
 
 def _multiply(first: Matrix, second: Matrix) -> Matrix:
@@ -368,9 +371,37 @@ def _check(cancelled: Callable[[], bool] | None) -> None:
         raise Cancelled
 
 
-def _publish(temp_path: Path, source: Path, directory: Path, replace: Path | None) -> Path:
-    """완성 파일을 비어 있는 이름(또는 지정한 이전 결과 자리)으로 원자적으로 옮긴다."""
-    if replace is not None and replace.parent == directory and replace.is_file():
+def _stamp(path: Path) -> FileStamp:
+    """파일의 크기와 수정 시각."""
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _can_replace(
+    replace: Path | None, stamp: FileStamp | None, source: Path, directory: Path
+) -> bool:
+    """이전 결과를 덮어써도 되는지 본다.
+
+    저장 위치가 같고, 원본과 다른 파일이며, 저장한 뒤 바뀌지 않았을 때만 허용한다.
+    확인할 수 없으면 덮어쓰지 않는다.
+    """
+    if replace is None or stamp is None or replace.parent != directory:
+        return False
+    try:
+        return replace.is_file() and not replace.samefile(source) and _stamp(replace) == stamp
+    except OSError:
+        return False
+
+
+def _publish(
+    temp_path: Path,
+    source: Path,
+    directory: Path,
+    replace: Path | None,
+    stamp: FileStamp | None = None,
+) -> Path:
+    """완성 파일을 비어 있는 이름(또는 바뀌지 않은 이전 결과 자리)으로 원자적으로 옮긴다."""
+    if _can_replace(replace, stamp, source, directory):
         return temp_path.replace(replace)
     index = 1
     while True:
@@ -388,13 +419,15 @@ def compress(
     *,
     output_dir: Path | None = None,
     replace: Path | None = None,
+    replace_stamp: FileStamp | None = None,
     progress: Callable[[int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> Result:
     """용량이 줄어든 경우에만 새 PDF를 저장한다.
 
-    output_dir가 없으면 원본 옆에 저장한다. replace는 이 프로그램이 앞서 만든 결과 파일로,
-    같은 폴더에 있으면 번호를 늘리지 않고 그 파일을 새 결과로 바꾼다.
+    output_dir가 없으면 원본 옆에 저장한다. replace는 이 프로그램이 앞서 만든 결과 파일,
+    replace_stamp는 그때 돌려준 Result.stamp다. 같은 폴더에 있고 그 뒤로 바뀌지 않았으며
+    원본이 아니면 번호를 늘리지 않고 그 파일을 새 결과로 바꾼다. 아니면 새 이름으로 저장한다.
     """
     input_bytes = 0
     temp_path = None
@@ -457,9 +490,13 @@ def compress(
         with pikepdf.open(temp_path, attempt_recovery=False) as output:
             if len(output.pages) != pages:
                 return Result("결과 페이지 확인 실패", input_bytes)
-        published = _publish(temp_path, source, directory, replace)
+        published = _publish(temp_path, source, directory, replace, replace_stamp)
+        try:
+            stamp: FileStamp | None = _stamp(published)
+        except OSError:
+            stamp = None
         _report(progress, 100)
-        return Result("완료", input_bytes, output_bytes, published)
+        return Result("완료", input_bytes, output_bytes, published, stamp)
     except Cancelled:
         return Result("중지됨", input_bytes)
     except pikepdf.PasswordError:

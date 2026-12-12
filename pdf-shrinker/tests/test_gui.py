@@ -258,3 +258,29 @@ def test_close_while_running_asks_first(qtbot, sample_pdf: Path, monkeypatch) ->
     window.close()
     assert len(asked) == 2
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=20000)
+
+
+def test_previous_output_in_list_is_not_overwritten(qtbot, sample_pdf: Path) -> None:
+    """이전 압축본을 같은 목록에 넣고 순서를 바꿔 다시 돌려도 두 입력 파일을 지킨다."""
+    import hashlib
+
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([sample_pdf])
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+    previous = window.results[0].output
+    assert previous == sample_pdf.with_name("압축 시험_압축.pdf")
+
+    window._add([previous])
+    for order in (None, "reverse"):
+        if order == "reverse":
+            window.paths.reverse()
+            window.results.reverse()
+        before = {path: digest(path) for path in window.paths}
+        qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+        assert {path: digest(path) for path in window.paths} == before

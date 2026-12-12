@@ -1,5 +1,7 @@
 """PDF 압축 결과와 원본 보호를 검증한다."""
 
+import hashlib
+import sys
 import zlib
 from io import BytesIO
 from pathlib import Path
@@ -278,3 +280,40 @@ def test_soft_mask_is_not_lossy_compressed(tmp_path: Path) -> None:
         assert images.Im0.SMask.Filter == Name.FlateDecode
         assert images.Im0.SMask.read_bytes() == alpha
         assert images.Im1.Filter == Name.DCTDecode
+
+
+def _digest(path: Path) -> str:
+    """파일 내용 해시."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_source_is_never_replace_target(sample_pdf: Path) -> None:
+    """원본이나 원본을 가리키는 다른 표기를 교체 대상으로 줘도 원본을 지킨다."""
+    original = _digest(sample_pdf)
+    stamp = (sample_pdf.stat().st_size, sample_pdf.stat().st_mtime_ns)
+    aliases = [sample_pdf, sample_pdf.parent / "." / sample_pdf.name]
+    if sys.platform == "win32":
+        aliases.append(Path(str(sample_pdf).upper()))
+    for alias in aliases:
+        result = compress(sample_pdf, PRESETS[1], replace=alias, replace_stamp=stamp)
+        assert result.output is not None, result.message
+        assert result.output != sample_pdf
+        assert _digest(sample_pdf) == original
+
+
+def test_changed_previous_output_is_kept(sample_pdf: Path) -> None:
+    """이전 결과가 그 뒤로 바뀌었으면 덮어쓰지 않고, 그대로면 갱신한다."""
+    first = compress(sample_pdf, PRESETS[1])
+    assert first.output is not None and first.stamp is not None
+
+    same = compress(sample_pdf, PRESETS[1], replace=first.output, replace_stamp=first.stamp)
+    assert same.output == first.output
+    assert same.stamp is not None
+
+    same.output.write_bytes(b"%PDF- edited elsewhere")
+    edited = compress(sample_pdf, PRESETS[1], replace=same.output, replace_stamp=same.stamp)
+    assert edited.output == sample_pdf.with_name("압축 시험_압축 (2).pdf")
+    assert same.output.read_bytes() == b"%PDF- edited elsewhere"
+
+    unknown = compress(sample_pdf, PRESETS[1], replace=edited.output)
+    assert unknown.output == sample_pdf.with_name("압축 시험_압축 (3).pdf")
