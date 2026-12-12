@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import QInputDialog, QMessageBox, QSpinBox
 from pytestqt.qtbot import QtBot
 
 from app.gui import strings
@@ -87,6 +87,7 @@ def test_target_size_mode(window: MainWindow, qtbot: QtBot, photo_jpeg: Path) ->
     panel.target_kb.setValue(250)
     assert not panel.quality.isEnabled() and panel.target_kb.isEnabled()
     assert panel.options().target_bytes == 250 * 1024
+    assert panel.target_kb.buttonSymbols() == QSpinBox.ButtonSymbols.NoButtons
     assert panel.preset is None
 
     _add(window, qtbot, photo_jpeg)
@@ -144,10 +145,12 @@ def test_estimate_updates_without_writing(
     _add(window, qtbot, photo_jpeg)
     panel = window.settings_panel
     first = panel.estimate.text()
-    assert "감소 예상" in first and panel.estimate.isVisible()
+    assert first.startswith("약 ") and first.endswith("% 감소")
+    assert "예상" not in first and "첫 사진" not in first
+    assert "% 감소" in first and panel.estimate.isVisible()
     with qtbot.waitSignal(window.estimate_ready, timeout=15000):
         qtbot.mouseClick(panel.preset_buttons["최대 압축"], Qt.MouseButton.LeftButton)
-    assert "감소 예상" in panel.estimate.text()
+    assert "% 감소" in panel.estimate.text()
     assert panel.estimate.text() != first
     assert not (photo_jpeg.parent / "compressed").exists()
     qtbot.mouseClick(window.clear_button, Qt.MouseButton.LeftButton)
@@ -200,3 +203,44 @@ def test_preset_keeps_save_mode(window: MainWindow) -> None:
     panel.preset_buttons["고화질"].click()
     assert panel.options().save_mode == "suffix"
     assert panel.options().quality == 90
+
+
+def test_long_edge_follows_presets_without_control(window: MainWindow, tmp_path: Path) -> None:
+    """최대 긴 변은 화면에 없고 프리셋 값이 그대로 적용되며, 저장된 직접 값도 오류 없이 쓴다."""
+    panel = window.settings_panel
+    assert not hasattr(panel, "max_edge")
+    for name, edge in (("고화질", None), ("균형", 2560), ("최대 압축", 1920)):
+        panel.preset_buttons[name].click()
+        assert panel.options().max_long_edge == edge
+
+    path = tmp_path / "old_settings.json"
+    path.write_text('{"options": {"quality": 77, "max_long_edge": 1501}}', encoding="utf-8")
+    restored = MainWindow(path)
+    restored.deleteLater()
+    assert restored.settings_panel.options().max_long_edge == 1501
+    restored.settings_panel.preset_buttons["균형"].click()
+    assert restored.settings_panel.options().max_long_edge == 2560
+
+
+def test_footer_estimate_and_progress_visibility(
+    window: MainWindow, qtbot: QtBot, small_jpeg: Path
+) -> None:
+    """감소율은 하단 상태줄에 보이고, 진행 막대는 압축 중에만 보인다."""
+    assert not window.progress.isVisible()
+    _add(window, qtbot, small_jpeg)
+    estimate = window.settings_panel.estimate
+    assert estimate.isVisible()
+    assert estimate.parentWidget() is window.status.parentWidget()
+    with qtbot.waitSignal(window.compression_finished, timeout=30000):
+        qtbot.mouseClick(window.start_button, Qt.MouseButton.LeftButton)
+        assert window.progress.isVisible()
+    assert not window.progress.isVisible()
+
+
+def test_combo_arrow_images_exist(window: MainWindow) -> None:
+    """드롭다운 화살표 이미지가 만들어지고 스타일시트에 연결된다."""
+    from app.gui.styles import window_style
+
+    style = window_style()
+    assert "@ARROW" not in style
+    assert "arrow.png" in style and "arrow_disabled.png" in style

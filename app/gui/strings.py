@@ -15,10 +15,6 @@ SETTINGS = "압축 설정"
 CUSTOM_PRESET = "사용자 지정"
 ADVANCED = "고급 설정"
 QUALITY = "품질"
-LONG_EDGE = "최대 긴 변"
-NO_LIMIT = "제한 없음"
-CUSTOM_EDGE = "직접 입력"
-PIXELS = " px"
 METADATA = "메타데이터"
 METADATA_CHOICES = {
     "strip_all": "전체 제거",
@@ -86,8 +82,8 @@ RESET_VIEW = "화면에 맞추기"
 COMPARE_TOOLTIP = "더블클릭하면 원본과 결과를 비교합니다."
 
 # 5-4 예상 감소율
-ESTIMATING = "첫 사진으로 예상 감소율 계산 중…"
-ESTIMATE_FAILED = "첫 사진으로 감소율을 예상하지 못했습니다."
+ESTIMATING = "감소율 계산 중…"
+ESTIMATE_FAILED = "감소율을 계산하지 못했습니다."
 
 # 5-5 사용자 프리셋
 SAVE_PRESET = "현재 설정 저장"
@@ -146,10 +142,10 @@ def summary_text(summary: Summary) -> str:
 
 
 def estimate_text(ratio: float, used_original: bool) -> str:
-    """첫 사진 기준 예상 감소율을 표시한다."""
+    """목록 첫 사진으로 계산한 감소율을 표시한다."""
     if used_original or ratio <= 0:
-        return "첫 사진은 더 줄어들지 않을 것으로 예상됩니다."
-    return f"첫 사진 기준 약 {ratio:.0%} 감소 예상"
+        return "더 줄어들지 않음"
+    return f"약 {ratio:.0%} 감소"
 
 
 def image_info(label: str, size: tuple[int, int], file_bytes: int, ratio: float | None) -> str:

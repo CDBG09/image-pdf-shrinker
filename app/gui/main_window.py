@@ -35,7 +35,7 @@ from app.gui import strings
 from app.gui.compare_window import CompareDialog
 from app.gui.file_model import FileTableModel
 from app.gui.settings_panel import SettingsPanel
-from app.gui.styles import WINDOW_STYLE
+from app.gui.styles import window_style
 from app.gui.workers import BatchThread, EstimateThread, InputThread
 from app.jobs import INPUT_FORMATS, ImagePreview, Job, JobStatus, Result, Summary
 from app.settings import Settings, load_settings, save_settings
@@ -71,7 +71,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(950, 580)
         self.resize(*settings.window_size)
         self.setAcceptDrops(True)
-        self.setStyleSheet(WINDOW_STYLE)
+        self.setStyleSheet(window_style())
 
         workspace = QWidget()
         workspace.setObjectName("workspace")
@@ -209,6 +209,7 @@ class MainWindow(QMainWindow):
         self.status.setObjectName("statusText")
         self.status.setWordWrap(True)
         row.addWidget(self.status, 1)
+        row.addWidget(self.settings_panel.estimate)
         self.result_button = QPushButton(strings.OPEN_RESULTS)
         self.result_button.clicked.connect(self._open_results)
         row.addWidget(self.result_button)
@@ -225,6 +226,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
+        self.progress.hide()
         layout.addWidget(self.progress)
         return card
 
@@ -359,6 +361,7 @@ class MainWindow(QMainWindow):
         self.delete_shortcut.setEnabled(can_edit and has_files)
         self.start_button.setEnabled(can_edit and has_files)
         self.cancel_button.setVisible(running)
+        self.progress.setVisible(running)
         self.cancel_button.setEnabled(running and not self._cancelling)
         self.settings_panel.setEnabled(not running and not self._closing)
         self.result_button.setVisible(not running and self.model.result_folder([]) is not None)

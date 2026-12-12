@@ -1,6 +1,12 @@
 """메인 창의 Qt 위젯 스타일."""
 
-WINDOW_STYLE = """
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPolygonF
+
+_WINDOW_STYLE_TEMPLATE = """
 QWidget#workspace { background: #f2f6f7; color: #17323a; }
 QLabel { color: #23424b; }
 QLabel#title { color: #122e36; font-size: 27px; font-weight: bold; }
@@ -52,6 +58,13 @@ QComboBox, QSpinBox {
     color: #17363f; background: #ffffff;
 }
 QComboBox:disabled, QSpinBox:disabled { color: #667e85; background: #f2f6f7; }
+QSpinBox:disabled { color: #b4c3c7; background: #f5f8f9; border-color: #e2eaec; }
+QComboBox::drop-down {
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 22px; border: 0; background: transparent;
+}
+QComboBox::down-arrow { image: url("@ARROW@"); width: 10px; height: 6px; }
+QComboBox::down-arrow:disabled { image: url("@ARROW_DISABLED@"); }
 QSlider::groove:horizontal { background: #dce7e8; border-radius: 2px; height: 4px; }
 QSlider::sub-page:horizontal { background: #369982; border-radius: 2px; }
 QSlider::handle:horizontal {
@@ -75,3 +88,29 @@ QProgressBar {
 }
 QProgressBar::chunk { background: #70c8ac; border-radius: 6px; }
 """
+
+
+def _arrow_image(path: Path, color: str) -> str:
+    """드롭다운용 아래 화살표 PNG를 만들고 스타일시트에 쓸 경로를 돌려준다."""
+    image = QImage(20, 12, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawPolygon(QPolygonF([QPointF(1, 1), QPointF(19, 1), QPointF(10, 11)]))
+    painter.end()
+    image.save(str(path), "PNG")
+    return path.as_posix()
+
+
+def window_style() -> str:
+    """화살표 이미지를 임시 폴더에 만든 뒤 메인 창 스타일시트를 돌려준다."""
+    folder = Path(tempfile.gettempdir()) / "image-shrinker-ui"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        arrow = _arrow_image(folder / "arrow.png", "#4f6d75")
+        disabled = _arrow_image(folder / "arrow_disabled.png", "#b4c3c7")
+    except OSError:
+        arrow = disabled = ""
+    return _WINDOW_STYLE_TEMPLATE.replace("@ARROW_DISABLED@", disabled).replace("@ARROW@", arrow)

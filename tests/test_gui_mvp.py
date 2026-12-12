@@ -173,15 +173,13 @@ def test_presets_and_settings_round_trip(window: MainWindow, qtbot: QtBot, tmp_p
     qtbot.mouseClick(panel.advanced, Qt.MouseButton.LeftButton)
     assert panel.advanced_fields.isVisible()
     panel.quality.setValue(77)
-    panel.max_edge.setCurrentIndex(panel.max_edge.findData("custom"))
-    panel.custom_edge.setValue(1501)
     panel.metadata.setCurrentIndex(panel.metadata.findData("strip_gps"))
     panel.save_mode.setCurrentIndex(panel.save_mode.findData("suffix"))
     window.recursive.setChecked(True)
     window.resize(1101, 672)
     assert panel.preset is None and panel.custom_label.isVisible()
     expected = panel.options()
-    assert expected.max_long_edge == 1501
+    assert expected.max_long_edge == 1920
     window.close()
 
     restored = MainWindow(tmp_path / "settings.json")

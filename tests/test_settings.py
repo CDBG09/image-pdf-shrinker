@@ -68,3 +68,20 @@ def test_clean_preset_name() -> None:
     assert clean_preset_name("고화질") is None
     assert clean_preset_name("") is None
     assert clean_preset_name("가" * 31) is None
+
+
+def test_old_png_format_falls_back_to_keep(tmp_path: Path) -> None:
+    """GUI에서 뺀 PNG 출력이 저장돼 있어도 원본 유지로 불러온다."""
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "options": {"output_format": "png"},
+                "user_presets": {"옛 프리셋": {"output_format": "png", "quality": 60}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    restored = load_settings(path)
+    assert restored.options.output_format == "keep"
+    assert restored.user_presets["옛 프리셋"].output_format == "keep"

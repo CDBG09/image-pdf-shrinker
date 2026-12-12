@@ -28,7 +28,6 @@ from app.gui import strings
 from app.jobs import PRESETS, CompressOptions
 from app.settings import Settings, clean_preset_name, same_preset
 
-_EDGE_VALUES = (3840, 2560, 1920, 1280)
 _DEFAULT_TARGET_KB = 500
 _MAX_TARGET_KB = 1_000_000
 
@@ -47,6 +46,8 @@ class SettingsPanel(QFrame):
         self.setMaximumWidth(330)
         self._applying_preset = False
         self._preset = settings.preset
+        # 최대 긴 변은 화면에 두지 않고 프리셋(또는 저장된 설정)이 정한 값을 그대로 쓴다.
+        self._max_long_edge = settings.options.max_long_edge
         self._user_presets: dict[str, CompressOptions] = dict(settings.user_presets)
 
         outer = QVBoxLayout(self)
@@ -127,6 +128,7 @@ class SettingsPanel(QFrame):
         self.target_enabled.setAccessibleName(strings.TARGET_SIZE)
         self.target_enabled.setToolTip(strings.TARGET_HINT)
         self.target_kb = QSpinBox()
+        self.target_kb.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.target_kb.setRange(1, _MAX_TARGET_KB)
         self.target_kb.setValue(_DEFAULT_TARGET_KB)
         self.target_kb.setSuffix(strings.TARGET_SUFFIX)
@@ -136,22 +138,6 @@ class SettingsPanel(QFrame):
         target_row.addWidget(self.target_enabled)
         target_row.addWidget(self.target_kb, 1)
         form.addRow(strings.TARGET_SIZE, target_row)
-
-        self.max_edge = QComboBox()
-        self.max_edge.addItem(strings.NO_LIMIT, None)
-        for value in _EDGE_VALUES:
-            self.max_edge.addItem(f"{value}{strings.PIXELS}", value)
-        self.max_edge.addItem(strings.CUSTOM_EDGE, "custom")
-        self.custom_edge = QSpinBox()
-        self.custom_edge.setRange(1, 2_147_483_647)
-        self.custom_edge.setValue(2560)
-        self.custom_edge.setSuffix(strings.PIXELS)
-        self.custom_edge.setAccessibleName(strings.LONG_EDGE)
-        edge_layout = QVBoxLayout()
-        edge_layout.setSpacing(5)
-        edge_layout.addWidget(self.max_edge)
-        edge_layout.addWidget(self.custom_edge)
-        form.addRow(strings.LONG_EDGE, edge_layout)
 
         self.output_format = QComboBox()
         for value, label in strings.FORMAT_CHOICES.items():
@@ -177,7 +163,7 @@ class SettingsPanel(QFrame):
         self.estimate.setObjectName("estimate")
         self.estimate.setWordWrap(True)
         self.estimate.hide()
-        outer.addWidget(self.estimate)
+        # 감소율 문구는 메인 창 하단 상태줄에 배치한다(MainWindow가 옮겨 붙인다).
 
         self._rebuild_user_presets()
         self._set_options(settings.options, include_save_mode=True)
@@ -190,8 +176,6 @@ class SettingsPanel(QFrame):
         self.quality.valueChanged.connect(self._option_changed)
         self.target_enabled.toggled.connect(self._option_changed)
         self.target_kb.valueChanged.connect(self._option_changed)
-        self.max_edge.currentIndexChanged.connect(self._option_changed)
-        self.custom_edge.valueChanged.connect(self._option_changed)
         self.output_format.currentIndexChanged.connect(self._option_changed)
         self.metadata.currentIndexChanged.connect(self._option_changed)
         self.save_mode.currentIndexChanged.connect(self._save_mode_changed)
@@ -208,10 +192,9 @@ class SettingsPanel(QFrame):
 
     def options(self) -> CompressOptions:
         """현재 고급 설정을 압축 옵션으로 변환한다."""
-        edge = self.max_edge.currentData()
         return CompressOptions(
             quality=self.quality.value(),
-            max_long_edge=self.custom_edge.value() if edge == "custom" else edge,
+            max_long_edge=self._max_long_edge,
             output_format=self.output_format.currentData(),
             metadata=self.metadata.currentData(),
             save_mode=self.save_mode.currentData(),
@@ -284,11 +267,7 @@ class SettingsPanel(QFrame):
         self.target_enabled.setChecked(options.target_bytes is not None)
         if options.target_bytes is not None:
             self.target_kb.setValue(max(1, round(options.target_bytes / 1024)))
-        edge = options.max_long_edge
-        if edge is not None and edge not in _EDGE_VALUES:
-            self.custom_edge.setValue(edge)
-            edge = "custom"
-        self.max_edge.setCurrentIndex(self.max_edge.findData(edge))
+        self._max_long_edge = options.max_long_edge
         index = self.output_format.findData(options.output_format)
         self.output_format.setCurrentIndex(max(0, index))
         self.metadata.setCurrentIndex(self.metadata.findData(options.metadata))
@@ -332,7 +311,6 @@ class SettingsPanel(QFrame):
         self.quality_value.setEnabled(not targeted)
         self.target_kb.setEnabled(targeted)
         self.quality_value.setText(str(self.quality.value()))
-        self.custom_edge.setVisible(self.max_edge.currentData() == "custom")
         fmt = self.output_format.currentData()
         notice = ""
         if fmt != "keep" and self.save_mode.currentData() == "overwrite":

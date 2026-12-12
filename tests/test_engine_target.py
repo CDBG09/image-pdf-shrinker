@@ -117,3 +117,12 @@ def test_invalid_target(value: int) -> None:
     """목표 용량은 양수여야 한다."""
     with pytest.raises(ValueError, match="목표 용량"):
         CompressOptions(target_bytes=value)
+
+
+def test_png_output_from_screenshot(screenshot_png: Path) -> None:
+    """그래픽 PNG를 PNG로 다시 저장하면 무손실로 줄이고 픽셀이 같다."""
+    result = compress_file(screenshot_png, CompressOptions(output_format="png", max_long_edge=None))
+    assert result.error is None
+    with Image.open(result.output_path) as output, Image.open(screenshot_png) as source:
+        assert output.format == "PNG"
+        assert output.convert("RGB").tobytes() == source.convert("RGB").tobytes()

@@ -11,7 +11,8 @@ from app.jobs import PRESETS, CompressOptions
 APP_NAME = "image-shrinker"
 DEFAULT_PRESET = "균형"
 MAX_PRESET_NAME = 30
-_FORMATS = ("keep", "jpeg", "webp", "avif", "png")
+# GUI에서 고를 수 있는 출력 포맷. 예전 설정의 "png"는 원본 유지로 돌린다.
+_FORMATS = ("keep", "jpeg", "webp", "avif")
 _METADATA = ("strip_all", "strip_gps", "keep")
 _SAVE_MODES = ("folder", "suffix", "overwrite")
 _MAX_INT = 2_147_483_647
