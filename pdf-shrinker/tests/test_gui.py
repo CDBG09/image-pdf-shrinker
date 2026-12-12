@@ -106,3 +106,50 @@ def test_output_folder_and_stop(qtbot, sample_pdf: Path, tmp_path: Path) -> None
     window._stop()
     qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
     assert "중지됨" in window.summary.text()
+
+
+def test_status_colors_help_and_summary(qtbot, sample_pdf: Path) -> None:
+    """결과 종류별로 색과 이유 설명을 붙이고, 요약을 쉬운 문구로 보여 준다."""
+    from pdf_shrinker.gui import _COLORS
+
+    broken = sample_pdf.with_name("가상 손상.pdf")
+    broken.write_bytes(b"not a PDF")
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([broken, sample_pdf])
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=10000)
+
+    failed, done = window.table.item(0, 3), window.table.item(1, 3)
+    assert failed.foreground().color().name() == _COLORS["failed"]
+    assert "손상" in failed.toolTip()
+    assert done.foreground().color().name() == _COLORS["done"]
+    assert str(window.results[1].output) in done.toolTip()
+    summary = window.summary.text()
+    assert "2개 중 1개 저장" in summary
+    assert "실패 1개" in summary
+    assert "미저장" not in summary
+
+
+def test_open_folder_uses_result_location(qtbot, sample_pdf: Path, monkeypatch) -> None:
+    """폴더 열기는 결과가 생긴 뒤에만 켜지고, 결과가 저장된 폴더를 연다."""
+    from pdf_shrinker import gui
+
+    opened: list[str] = []
+    monkeypatch.setattr(gui.sys, "platform", "linux")
+    monkeypatch.setattr(
+        gui.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+    )
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([sample_pdf])
+    assert not window.open_folder.isEnabled()
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+    assert window.open_folder.isEnabled()
+    qtbot.mouseClick(window.open_folder, Qt.MouseButton.LeftButton)
+    assert Path(opened[-1]) == sample_pdf.parent
+
+    window.table.selectRow(0)
+    window.table.cellDoubleClicked.emit(0, 0)
+    assert Path(opened[-1]) == window.results[0].output

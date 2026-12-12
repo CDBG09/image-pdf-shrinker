@@ -2,12 +2,16 @@
 
 import os
 import re
+import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
+    QBrush,
     QCloseEvent,
+    QColor,
     QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
@@ -34,6 +38,51 @@ DEFAULT_PRESET = 1
 # 이 프로그램이 만든 결과 파일 이름 (예: "보고서_압축.pdf", "보고서_압축 (2).pdf").
 _RESULT_NAME = re.compile(r"_압축(?: \(\d+\))?$")
 
+# 결과 종류별 상태 글자색: 저장됨(초록), 건너뜀(회색), 실패(빨강).
+_COLORS = {"done": "#1d7a3c", "skipped": "#5f6880", "failed": "#b42318"}
+
+# 압축하지 않은 이유와 사용자가 할 수 있는 일. 상태 칸 툴팁으로 보여 준다.
+_SKIPPED = {
+    "줄어든 용량 없음": "이미 최적화된 PDF라 더 줄일 수 없었습니다. 원본을 그대로 쓰면 됩니다.",
+    "보호된 PDF": "암호가 걸린 PDF는 압축하지 않습니다. 암호를 해제한 뒤 다시 시도하세요.",
+    "전자서명 포함": "압축하면 전자서명이 무효가 되므로 건드리지 않았습니다.",
+    "페이지 없음": "페이지가 없는 PDF라 압축할 내용이 없습니다.",
+    "중지됨": "중지해서 처리하지 않았습니다. 압축 시작을 누르면 다시 처리합니다.",
+}
+_FAILED = {
+    "PDF 처리 실패": "파일이 손상되었거나 PDF 형식이 아닐 수 있습니다. "
+    "다른 PDF 뷰어에서 열리는지 확인하세요.",
+    "처리 중 오류": "예상하지 못한 오류가 났습니다. 다시 시도하고, 반복되면 이 파일만 따로 "
+    "압축해 보세요.",
+    "결과 페이지 확인 실패": "압축한 결과의 페이지 수가 원본과 달라 저장하지 않았습니다. "
+    "원본은 그대로입니다.",
+    "파일을 찾을 수 없음": "파일이 옮겨졌거나 삭제되었습니다. 목록에서 빼고 다시 추가하세요.",
+    "저장 폴더를 찾을 수 없음": "저장 위치 폴더가 없습니다. 저장 위치를 다시 고르세요.",
+    "파일을 열 수 없음 (사용 중이거나 권한 없음)": "다른 프로그램에서 연 PDF라면 닫고 "
+    "다시 시도하세요.",
+    "저장 폴더에 쓸 수 없음 (권한 확인)": "저장 위치에 쓸 권한이 없습니다. "
+    "다른 폴더를 저장 위치로 고르세요.",
+    "파일 읽기 실패": "파일을 읽지 못했습니다. USB나 네트워크 드라이브라면 PC로 복사한 뒤 "
+    "다시 시도하세요.",
+    "저장 실패 (디스크 공간·경로 확인)": "디스크 공간이 부족하거나 경로가 너무 깁니다. "
+    "공간을 비우거나 다른 저장 위치를 고르세요.",
+}
+
+
+def result_kind(result: Result) -> str:
+    """결과를 저장됨(done), 건너뜀(skipped), 실패(failed) 중 하나로 나눈다."""
+    if result.output_bytes is not None:
+        return "done"
+    return "skipped" if result.message in _SKIPPED else "failed"
+
+
+def result_help(result: Result) -> str:
+    """상태 칸 툴팁에 쓸 설명."""
+    if result.output is not None:
+        return f"저장됨: {result.output}"
+    return _SKIPPED.get(result.message) or _FAILED.get(result.message) or result.message
+
+
 STYLE = """
 QWidget#window { background: #f7f8fc; color: #1c233a; }
 QWidget { font-size: 13px; }
@@ -52,7 +101,9 @@ QPushButton:disabled, QPushButton#start:disabled { background: #eef0f6; color: #
                                                  border-color: #d7dbea; }
 QTableWidget { background: white; alternate-background-color: #f8f9fd;
                border: 1px solid #d7dbea; border-radius: 8px; selection-background-color: #e3e1fc;
-               selection-color: #22143f; }
+               selection-color: #22143f; outline: 0; }
+QTableWidget::item { border: 0; padding: 0 6px; }
+QTableWidget::item:selected { background: #e3e1fc; color: #22143f; }
 QHeaderView::section { background: #eff1f8; color: #3a4561; border: 0;
                        padding: 8px; font-weight: 600; }
 QProgressBar { background: #e5e8f3; border: 0; border-radius: 3px; }
@@ -145,8 +196,8 @@ class Window(QWidget):
         self.setObjectName("window")
         self.setWindowTitle("PDF 용량 줄이기")
         self.setAcceptDrops(True)
-        self.setMinimumSize(660, 500)
-        self.resize(780, 580)
+        self.setMinimumSize(660, 540)
+        self.resize(780, 620)
         self.setStyleSheet(STYLE)
         self.paths: list[Path] = []
         self.results: list[Result | None] = []
@@ -177,8 +228,14 @@ class Window(QWidget):
         self.table.setAccessibleName("PDF 목록")
         self.table.setHorizontalHeaderLabels(["파일", "원본 용량", "압축 후", "상태"])
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((1, 90), (2, 90), (3, 210)):
+            header.resizeSection(column, width)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setWordWrap(False)
+        self.table.cellDoubleClicked.connect(lambda _row, _column: self._open_result())
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
@@ -224,9 +281,13 @@ class Window(QWidget):
         self.progress.setFixedHeight(6)
         layout.addWidget(self.progress)
 
-        actions = QHBoxLayout()
+        # 요약은 길어질 수 있어 버튼 줄과 나눠 한 줄을 따로 쓴다.
         self.summary = QLabel("PDF를 추가하세요.", objectName="detail")
-        actions.addWidget(self.summary, 1)
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+
+        actions = QHBoxLayout()
+        actions.addStretch(1)
         self.remove = QPushButton("선택 삭제")
         self.remove.clicked.connect(self._remove_selected)
         actions.addWidget(self.remove)
@@ -234,8 +295,13 @@ class Window(QWidget):
         self.clear.clicked.connect(self._clear)
         actions.addWidget(self.clear)
         self.open_result = QPushButton("결과 열기")
+        self.open_result.setToolTip("선택한 결과 PDF를 엽니다. 행을 두 번 눌러도 열립니다.")
         self.open_result.clicked.connect(self._open_result)
         actions.addWidget(self.open_result)
+        self.open_folder = QPushButton("폴더 열기")
+        self.open_folder.setToolTip("결과 PDF가 저장된 폴더를 엽니다.")
+        self.open_folder.clicked.connect(self._open_folder)
+        actions.addWidget(self.open_folder)
         self.stop = QPushButton("중지")
         self.stop.clicked.connect(self._stop)
         self.stop.hide()
@@ -325,10 +391,18 @@ class Window(QWidget):
             self.summary.setText(text)
         self._sync_buttons()
 
-    def _write_row(self, row: int, output_size: str, status: str) -> None:
-        """압축 후 용량과 상태를 표시한다. 원본 용량 칸은 그대로 둔다."""
+    def _write_row(
+        self, row: int, output_size: str, status: str, result: Result | None = None
+    ) -> None:
+        """압축 후 용량과 상태를 표시한다. 결과가 있으면 종류별 색과 설명을 붙인다."""
         self.table.setItem(row, 2, QTableWidgetItem(output_size))
-        self.table.setItem(row, 3, QTableWidgetItem(status))
+        item = QTableWidgetItem(status)
+        if result is not None:
+            item.setForeground(QBrush(QColor(_COLORS[result_kind(result)])))
+            item.setToolTip(f"{status}\n{result_help(result)}")
+        else:
+            item.setToolTip(status)
+        self.table.setItem(row, 3, item)
 
     def _set_preset_detail(self, index: int) -> None:
         """선택한 압축 방식의 설명을 표시한다."""
@@ -378,6 +452,7 @@ class Window(QWidget):
         self.stop.setVisible(not idle)
         result = self._current_result()
         self.open_result.setEnabled(result is not None and result.output is not None)
+        self.open_folder.setEnabled(self._result_folder() is not None)
 
     def _replace_target(self, row: int) -> Path | None:
         """다시 압축할 때 덮어쓸 이전 결과. 같은 저장 위치에 남아 있을 때만 쓴다."""
@@ -434,27 +509,44 @@ class Window(QWidget):
             output = _size(result.output_bytes)
             saved = (result.input_bytes - result.output_bytes) / result.input_bytes
             status = f"{saved:.1%} 감소"
-        self._write_row(row, output, status)
+        self._write_row(row, output, status, result)
         self.progress.setValue((row + 1) * 100)
         self._sync_buttons()
 
     def _finished(self) -> None:
         """작업 결과를 집계하고 후속 조작을 활성화한다."""
         self.batch = None
-        done = [result for result in self.results if result is not None]
+        stopped = False
         for row, result in enumerate(self.results):
-            if result is None:
-                self._write_row(row, "", "중지됨")
-        outputs = [result for result in done if result.output_bytes is not None]
-        saved = sum(result.input_bytes - result.output_bytes for result in outputs)
-        text = f"{len(outputs)}개 저장 · {_size(saved)} 절약"
-        skipped = len(done) - len(outputs)
-        if skipped:
-            text += f" · {skipped}개 미저장"
-        if len(done) < len(self.paths) or any(result.message == "중지됨" for result in done):
-            text += " · 중지됨"
-        self.summary.setText(text)
+            if result is None or result.message == "중지됨":
+                stopped = True
+                self.results[row] = Result("중지됨", result.input_bytes if result else 0)
+                self._write_row(row, "", "중지됨", self.results[row])
+        self.summary.setText(self._summary_text(stopped))
         self._sync_buttons()
+
+    def _summary_text(self, stopped: bool) -> str:
+        """작업 결과를 한 줄로 요약한다. 예: "3개 중 1개 저장 · 1.2 MB 절약 (35%) · 실패 1개"."""
+        done = [result for result in self.results if result is not None]
+        kinds = [result_kind(result) for result in done]
+        outputs = [result for result in done if result.output_bytes is not None]
+        parts = ["중지됨"] if stopped else []
+        if outputs:
+            before = sum(result.input_bytes for result in outputs)
+            saved = sum(result.input_bytes - result.output_bytes for result in outputs)
+            parts.append(f"{len(self.paths)}개 중 {len(outputs)}개 저장")
+            parts.append(f"{_size(saved)} 절약 ({saved / before:.0%})")
+        elif not stopped:
+            parts.append("줄일 수 있는 PDF가 없었습니다")
+        skipped = sum(
+            kind == "skipped" and result.message != "중지됨"
+            for kind, result in zip(kinds, done, strict=True)
+        )
+        if skipped:
+            parts.append(f"줄이지 못함 {skipped}개")
+        if failed := kinds.count("failed"):
+            parts.append(f"실패 {failed}개 (상태 칸에 마우스를 올려 이유 확인)")
+        return " · ".join(parts)
 
     def _open_result(self) -> None:
         """선택한 결과 PDF를 기본 뷰어로 연다."""
@@ -463,3 +555,25 @@ class Window(QWidget):
             return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.output))):
             self.summary.setText("결과 파일을 열 수 없습니다.")
+
+    def _result_folder(self) -> Path | None:
+        """열 결과 폴더. 선택한 행의 결과가 우선이고, 없으면 저장된 첫 결과의 폴더."""
+        current = self._current_result()
+        if current is not None and current.output is not None:
+            return current.output.parent
+        for result in self.results:
+            if result is not None and result.output is not None:
+                return result.output.parent
+        return None
+
+    def _open_folder(self) -> None:
+        """결과 폴더를 탐색기로 열고, 선택한 결과 파일이 있으면 그 파일을 선택해 둔다."""
+        folder = self._result_folder()
+        if folder is None:
+            return
+        current = self._current_result()
+        if sys.platform == "win32" and current is not None and current.output is not None:
+            subprocess.Popen(["explorer", f"/select,{current.output}"])
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.summary.setText("결과 폴더를 열 수 없습니다.")
