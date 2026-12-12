@@ -1,7 +1,16 @@
 # AGENTS.md
 
 이 파일은 이 저장소에서 작업하는 AI 코딩 에이전트(Codex 등)를 위한 규칙이다.
-제품 요구사항과 설계의 기준 문서는 `docs/DESIGN.md`이며, 이 파일과 충돌하면 사용자 지시 > AGENTS.md > DESIGN.md 순으로 따른다.
+제품 요구사항과 설계의 기준 문서는 `image-shrinker/docs/DESIGN.md`이며, 이 파일과 충돌하면 사용자 지시 > AGENTS.md > DESIGN.md 순으로 따른다.
+
+## 저장소 구성
+
+이 저장소에는 서로 독립된 프로그램 두 개가 폴더별로 들어 있다. 각 폴더가 자기 `pyproject.toml`, `.venv`, 테스트, 빌드 결과(`build/`, `dist/`)를 따로 가진다.
+
+- `image-shrinker/`: 사진 용량 줄이기. 아래 규칙은 주로 이 프로그램 기준이다.
+- `pdf-shrinker/`: PDF 용량 줄이기. 자세한 내용은 `pdf-shrinker/README.md`.
+
+명령(검증, 빌드)은 작업하는 프로그램 폴더 안에서 실행한다. 한 프로그램의 코드가 다른 프로그램 폴더를 import하지 않는다.
 
 ## 프로젝트 한 줄 요약
 
@@ -61,8 +70,8 @@ image-shrinker/
 
 ## 작업 방식
 
-- 한 번에 한 단계(`docs/prompts/` 의 프롬프트 하나)만 진행한다. 범위 밖 기능은 만들지 않는다.
-- 코드를 바꾸면 반드시 다음을 실행하고 통과시킨 뒤 끝낸다:
+- 한 번에 한 단계(`image-shrinker/docs/prompts/` 의 프롬프트 하나)만 진행한다. 범위 밖 기능은 만들지 않는다.
+- 코드를 바꾸면 반드시 해당 프로그램 폴더에서 다음을 실행하고 통과시킨 뒤 끝낸다:
   ```
   ruff format .
   ruff check .
