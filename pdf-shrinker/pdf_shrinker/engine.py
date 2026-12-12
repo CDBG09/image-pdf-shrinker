@@ -1,5 +1,7 @@
 """페이지 구조를 유지하며 로컬 PDF를 압축한다."""
 
+from base64 import a85decode
+from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
 from math import ceil, hypot
@@ -13,7 +15,7 @@ from PIL import Image
 
 @dataclass(frozen=True, slots=True)
 class Preset:
-    """PDF 속 JPEG에 적용할 설정."""
+    """PDF 속 이미지에 적용할 설정."""
 
     label: str
     description: str
@@ -23,13 +25,19 @@ class Preset:
 
 PRESETS = (
     Preset("원본 화질", "이미지 화질을 유지하면서 PDF 내부 데이터를 정리합니다."),
-    Preset("균형", "PDF 속 JPEG를 기존 해상도에서 다시 압축합니다.", 78),
-    Preset("최대 압축", "PDF 속 JPEG를 페이지에 표시되는 크기 기준 150dpi로 줄입니다.", 62, 150),
+    Preset("균형", "PDF 속 사진을 기존 해상도에서 JPEG로 다시 압축합니다.", 78),
+    Preset("최대 압축", "PDF 속 사진을 페이지에 표시되는 크기 기준 150dpi로 줄입니다.", 62, 150),
 )
 
 # 다시 인코딩한 JPEG가 원래보다 이 비율 이하일 때만 교체한다. 손실 재압축은 화질을 깎으므로
 # 절감 폭이 작으면 원본 데이터를 유지한다.
 MIN_JPEG_RATIO = 0.9
+
+# Flate 이미지는 원래 데이터가 무압축 픽셀의 이 비율 이상일 때만(사진처럼 잘 압축되지 않을 때)
+# JPEG 변환을 시도하고, JPEG가 원래의 이 비율 이하일 때만 바꾼다. 글자·도표 같은 그림은
+# Flate로 잘 줄어들므로 대상이 되지 않아 번짐이 생기지 않는다.
+MIN_FLATE_PHOTO_RATIO = 0.3
+MAX_FLATE_TO_JPEG_RATIO = 0.5
 
 # 표시 크기 계산에 쓰는 PDF 행렬 (a, b, c, d, e, f).
 Matrix = tuple[float, float, float, float, float, float]
@@ -45,18 +53,6 @@ class Result:
     input_bytes: int = 0
     output_bytes: int | None = None
     output: Path | None = None
-
-
-def _publish(temp_path: Path, source: Path) -> Path:
-    """Windows에서 이름이 비어 있는 경로로 완성 파일을 원자적으로 옮긴다."""
-    index = 1
-    while True:
-        suffix = "_압축" if index == 1 else f"_압축 ({index})"
-        target = source.with_name(f"{source.stem}{suffix}.pdf")
-        try:
-            return temp_path.rename(target)
-        except FileExistsError:
-            index += 1
 
 
 def _multiply(first: Matrix, second: Matrix) -> Matrix:
@@ -216,65 +212,100 @@ def _target_size(
     return max(1, ceil(width * scale)), max(1, ceil(height * scale))
 
 
-def _recompress_jpeg(
+_BLOCKING_KEYS = ("/Mask", "/SMask", "/SMaskInData", "/ImageMask", "/Decode", "/Alternates")
+
+
+def _color_mode(colorspace: object) -> str | None:
+    """PDF 색 공간을 Pillow 모드로 바꾼다. 다시 인코딩할 수 없는 색 공간이면 None."""
+    if colorspace == Name.DeviceRGB:
+        return "RGB"
+    if colorspace == Name.DeviceGray:
+        return "L"
+    if (
+        isinstance(colorspace, pikepdf.Array)
+        and len(colorspace) == 2
+        and colorspace[0] == Name.ICCBased
+        and isinstance(colorspace[1], pikepdf.Stream)
+    ):
+        # ICC 프로필 자체는 /ColorSpace에 그대로 남기고 픽셀만 다시 인코딩한다.
+        return {1: "L", 3: "RGB"}.get(colorspace[1].get("/N"))
+    return None
+
+
+def _filters(obj: pikepdf.Stream) -> list[object]:
+    """스트림의 필터 목록."""
+    value = obj.get("/Filter")
+    if isinstance(value, pikepdf.Array):
+        return list(value)
+    return [] if value is None else [value]
+
+
+def _recompress_image(
     obj: pikepdf.Object, preset: Preset, shown_inches: tuple[float, float] | None = None
 ) -> None:
-    """표준 색 공간과 단순한 구성을 가진 JPEG만 다시 인코딩한다.
+    """단순한 구성의 8비트 RGB·그레이스케일 이미지를 JPEG로 다시 인코딩한다.
 
+    - JPEG(DCT): 10% 이상 줄 때만 교체한다.
+    - Flate: 잘 압축되지 않는 사진 같은 이미지만, JPEG로 절반 이하가 될 때 바꾼다.
     shown_inches가 있으면 preset.target_dpi에 맞춰 해상도를 낮춘다. 없으면 크기를 유지한다.
     """
     if not isinstance(obj, pikepdf.Stream) or obj.get("/Subtype") != Name.Image:
         return
-    if obj.get("/BitsPerComponent") != 8:
+    if obj.get("/BitsPerComponent") != 8 or any(key in obj for key in _BLOCKING_KEYS):
         return
-    colorspace = obj.get("/ColorSpace")
-    original_size = (obj.get("/Width"), obj.get("/Height"))
-    if colorspace not in (Name.DeviceRGB, Name.DeviceGray):
-        return
-    if any(
-        key in obj
-        for key in (
-            "/Mask",
-            "/SMask",
-            "/SMaskInData",
-            "/ImageMask",
-            "/Decode",
-            "/DecodeParms",
-            "/Alternates",
-        )
-    ):
+    mode = _color_mode(obj.get("/ColorSpace"))
+    size = (obj.get("/Width"), obj.get("/Height"))
+    if mode is None or not all(isinstance(value, int) and value > 0 for value in size):
         return
 
     try:
-        embedded = pikepdf.PdfImage(obj)
-        if embedded.filters not in (["/DCTDecode"], ["/ASCII85Decode", "/DCTDecode"]):
-            return
-        with BytesIO() as raw:
-            if embedded.extract_to(stream=raw) != ".jpg":
+        length = int(obj.get("/Length", 0))
+        filters = _filters(obj)
+        if filters in ([Name.DCTDecode], [Name.ASCII85Decode, Name.DCTDecode]):
+            if "/DecodeParms" in obj:
                 return
-            with Image.open(raw, formats=["JPEG"]) as image, BytesIO() as output:
-                expected_mode = "RGB" if colorspace == Name.DeviceRGB else "L"
-                if image.mode != expected_mode or image.size != original_size:
-                    return
-                if preset.target_dpi is not None and shown_inches is not None:
-                    target = _target_size(image.size, shown_inches, preset.target_dpi)
-                    if target is not None:
-                        image = image.resize(target, Image.Resampling.LANCZOS)
-                image.save(
-                    output,
-                    format="JPEG",
-                    quality=preset.quality,
-                    optimize=True,
-                    icc_profile=image.info.get("icc_profile"),
-                    exif=image.info.get("exif", b""),
-                )
-                encoded = output.getvalue()
-                width, height = image.size
-    except (OSError, ValueError, pikepdf.PikepdfError, Image.DecompressionBombError):
+            data = obj.read_raw_bytes()
+            if filters[0] == Name.ASCII85Decode:
+                # PDF의 ASCII85는 끝 표시(~>)만 있고 시작 표시(<~)가 없다.
+                data = a85decode(data.strip().removesuffix(b"~>"))
+            source = Image.open(BytesIO(data), formats=["JPEG"])
+            limit = length * MIN_JPEG_RATIO
+        elif filters == [Name.FlateDecode]:
+            pixels = obj.read_bytes()
+            channels = 3 if mode == "RGB" else 1
+            if len(pixels) != size[0] * size[1] * channels:
+                return
+            if length < len(pixels) * MIN_FLATE_PHOTO_RATIO:
+                return
+            source = Image.frombytes(mode, size, pixels)
+            limit = length * MAX_FLATE_TO_JPEG_RATIO
+        else:
+            return
+        with source, BytesIO() as output:
+            if source.mode != mode or source.size != size:
+                return
+            image = source
+            if preset.target_dpi is not None and shown_inches is not None:
+                target = _target_size(source.size, shown_inches, preset.target_dpi)
+                if target is not None:
+                    image = source.resize(target, Image.Resampling.LANCZOS)
+            # EXIF는 PDF에서 쓰이지 않고 위치 정보가 남을 수 있어 넣지 않는다.
+            image.save(
+                output,
+                format="JPEG",
+                quality=preset.quality,
+                optimize=True,
+                icc_profile=source.info.get("icc_profile"),
+            )
+            encoded = output.getvalue()
+            width, height = image.size
+    except (OSError, ValueError, TypeError, pikepdf.PikepdfError, Image.DecompressionBombError):
         return
 
-    if len(encoded) <= obj.get("/Length", 0) * MIN_JPEG_RATIO:
+    if len(encoded) <= limit:
         obj.write(encoded, filter=Name.DCTDecode)
+        if "/DecodeParms" in obj:
+            del obj["/DecodeParms"]
         obj["/Width"] = width
         obj["/Height"] = height
 
@@ -292,12 +323,57 @@ def _has_signature(pdf: pikepdf.Pdf) -> bool:
     )
 
 
-def compress(source: Path, preset: Preset) -> Result:
-    """용량이 줄어든 경우에만 원본 옆에 새 PDF를 저장한다."""
+class Cancelled(Exception):
+    """사용자가 처리 중인 파일의 압축을 중지했다."""
+
+
+def _report(progress: Callable[[int], None] | None, percent: float) -> None:
+    """진행률(0~100)을 알린다."""
+    if progress is not None:
+        progress(max(0, min(100, int(percent))))
+
+
+def _check(cancelled: Callable[[], bool] | None) -> None:
+    """중지 요청이 있으면 Cancelled를 일으킨다."""
+    if cancelled is not None and cancelled():
+        raise Cancelled
+
+
+def _publish(temp_path: Path, source: Path, directory: Path, replace: Path | None) -> Path:
+    """완성 파일을 비어 있는 이름(또는 지정한 이전 결과 자리)으로 원자적으로 옮긴다."""
+    if replace is not None and replace.parent == directory and replace.is_file():
+        return temp_path.replace(replace)
+    index = 1
+    while True:
+        suffix = "_압축" if index == 1 else f"_압축 ({index})"
+        target = directory / f"{source.stem}{suffix}.pdf"
+        try:
+            return temp_path.rename(target)
+        except FileExistsError:
+            index += 1
+
+
+def compress(
+    source: Path,
+    preset: Preset,
+    *,
+    output_dir: Path | None = None,
+    replace: Path | None = None,
+    progress: Callable[[int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> Result:
+    """용량이 줄어든 경우에만 새 PDF를 저장한다.
+
+    output_dir가 없으면 원본 옆에 저장한다. replace는 이 프로그램이 앞서 만든 결과 파일로,
+    같은 폴더에 있으면 번호를 늘리지 않고 그 파일을 새 결과로 바꾼다.
+    """
     input_bytes = 0
     temp_path = None
+    directory = output_dir if output_dir is not None else source.parent
+    phase = "read"
     try:
         input_bytes = source.stat().st_size
+        _report(progress, 0)
         with pikepdf.open(source, attempt_recovery=False) as pdf:
             if pdf.is_encrypted:
                 return Result("보호된 PDF", input_bytes)
@@ -306,7 +382,9 @@ def compress(source: Path, preset: Preset) -> Result:
             pages = len(pdf.pages)
             if pages == 0:
                 return Result("페이지 없음", input_bytes)
-            if preset.quality is not None and not pdf.open_metadata().get("pdfaid:part"):
+            pdfa_part = str(pdf.open_metadata().get("pdfaid:part") or "")
+            _report(progress, 5)
+            if preset.quality is not None and not pdfa_part:
                 shown: dict[tuple[int, int], tuple[float, float]] = {}
                 if preset.target_dpi is not None:
                     try:
@@ -315,27 +393,60 @@ def compress(source: Path, preset: Preset) -> Result:
                         shown, unsafe = {}, set()
                     for key in unsafe:
                         shown.pop(key, None)
-                for obj in pdf.objects:
-                    _recompress_jpeg(obj, preset, shown.get(obj.objgen))
+                objects = list(pdf.objects)
+                for index, obj in enumerate(objects):
+                    _check(cancelled)
+                    _recompress_image(obj, preset, shown.get(obj.objgen))
+                    _report(progress, 10 + 70 * (index + 1) / len(objects))
+            _check(cancelled)
+            pdf.remove_unreferenced_resources()
+            phase = "write"
             with NamedTemporaryFile(
-                dir=source.parent, prefix=".pdf-shrinker-", suffix=".tmp", delete=False
+                dir=directory, prefix=".pdf-shrinker-", suffix=".tmp", delete=False
             ) as temporary:
                 temp_path = Path(temporary.name)
-                pdf.save(temporary, recompress_flate=True, fix_metadata_version=False)
+                # PDF/A-1(PDF 1.4)은 객체 스트림을 허용하지 않는다.
+                streams = (
+                    pikepdf.ObjectStreamMode.preserve
+                    if pdfa_part == "1"
+                    else pikepdf.ObjectStreamMode.generate
+                )
+                pdf.save(
+                    temporary,
+                    recompress_flate=True,
+                    fix_metadata_version=False,
+                    object_stream_mode=streams,
+                    progress=lambda percent: _report(progress, 80 + percent * 0.15),
+                )
 
+        _check(cancelled)
         output_bytes = temp_path.stat().st_size
         if output_bytes >= input_bytes:
             return Result("줄어든 용량 없음", input_bytes)
         with pikepdf.open(temp_path, attempt_recovery=False) as output:
             if len(output.pages) != pages:
                 return Result("결과 페이지 확인 실패", input_bytes)
-        return Result("완료", input_bytes, output_bytes, _publish(temp_path, source))
+        published = _publish(temp_path, source, directory, replace)
+        _report(progress, 100)
+        return Result("완료", input_bytes, output_bytes, published)
+    except Cancelled:
+        return Result("중지됨", input_bytes)
     except pikepdf.PasswordError:
         return Result("보호된 PDF", input_bytes)
     except pikepdf.PikepdfError:
         return Result("PDF 처리 실패", input_bytes)
+    except FileNotFoundError:
+        if phase == "read":
+            return Result("파일을 찾을 수 없음", input_bytes)
+        return Result("저장 폴더를 찾을 수 없음", input_bytes)
+    except PermissionError:
+        if phase == "read":
+            return Result("파일을 열 수 없음 (사용 중이거나 권한 없음)", input_bytes)
+        return Result("저장 폴더에 쓸 수 없음 (권한 확인)", input_bytes)
     except OSError:
-        return Result("파일 읽기·저장 실패", input_bytes)
+        if phase == "read":
+            return Result("파일 읽기 실패", input_bytes)
+        return Result("저장 실패 (디스크 공간·경로 확인)", input_bytes)
     finally:
         if temp_path is not None:
             try:

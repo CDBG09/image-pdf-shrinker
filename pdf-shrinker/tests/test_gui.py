@@ -45,10 +45,10 @@ def test_unexpected_error_does_not_stop_batch(qtbot, sample_pdf: Path, monkeypat
     failing.write_bytes(sample_pdf.read_bytes())
     real_compress = gui.compress
 
-    def flaky(path: Path, preset):
-        if path == failing:
+    def flaky(path: Path, preset, **options):
+        if path.name == failing.name:
             raise MemoryError
-        return real_compress(path, preset)
+        return real_compress(path, preset, **options)
 
     monkeypatch.setattr(gui, "compress", flaky)
     window = Window()
@@ -59,3 +59,50 @@ def test_unexpected_error_does_not_stop_batch(qtbot, sample_pdf: Path, monkeypat
     assert window.table.item(0, 3).text() == "처리 중 오류"
     assert window.table.item(1, 3).text().endswith(" 감소")
     assert "중지됨" not in window.summary.text()
+
+
+def test_folder_drop_remove_and_rerun_replaces_output(qtbot, sample_pdf: Path) -> None:
+    """폴더를 펼쳐 추가하고, 선택 삭제와 재실행 시 이전 결과 교체를 확인한다."""
+    folder = sample_pdf.parent
+    (folder / "하위 폴더").mkdir()
+    nested = folder / "하위 폴더" / "두번째 문서.PDF"
+    nested.write_bytes(sample_pdf.read_bytes())
+    (folder / "예전 결과_압축 (3).pdf").write_bytes(sample_pdf.read_bytes())
+    window = Window()
+    qtbot.addWidget(window)
+
+    window._add([folder, Path(str(sample_pdf).upper())])
+    names = sorted(path.name for path in window.paths)
+    assert names == ["두번째 문서.PDF", "압축 시험.pdf"]
+    assert "압축 결과 1개 제외" in window.summary.text()
+    assert window.table.item(0, 1).text().endswith("MB")
+
+    nested_row = next(row for row, path in enumerate(window.paths) if path.name == nested.name)
+    window.table.selectRow(nested_row)
+    qtbot.mouseClick(window.remove, Qt.MouseButton.LeftButton)
+    assert [path.name for path in window.paths] == ["압축 시험.pdf"]
+
+    for _ in range(2):
+        qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+        assert window.results[0].output == folder / "압축 시험_압축.pdf"
+    assert not (folder / "압축 시험_압축 (2).pdf").exists()
+
+
+def test_output_folder_and_stop(qtbot, sample_pdf: Path, tmp_path: Path) -> None:
+    """저장 폴더를 바꾸면 그곳에 저장하고, 중지하면 처리 중인 파일도 멈춘다."""
+    output_dir = tmp_path / "결과 모음"
+    output_dir.mkdir()
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([sample_pdf])
+    window._set_output_dir(output_dir)
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+    assert window.results[0].output == output_dir / "압축 시험_압축.pdf"
+    assert window.progress.value() == window.progress.maximum()
+
+    window._start()
+    window._stop()
+    qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
+    assert "중지됨" in window.summary.text()

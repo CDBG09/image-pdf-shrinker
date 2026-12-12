@@ -1,5 +1,6 @@
 """PDF 압축 결과와 원본 보호를 검증한다."""
 
+import zlib
 from io import BytesIO
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from pikepdf import Array, Dictionary, Name, String
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
-from pdf_shrinker.engine import PRESETS, _recompress_jpeg, _target_size, compress
+from pdf_shrinker.engine import PRESETS, _recompress_image, _target_size, compress
 
 
 # 가상 사진(2400x1800px)은 450x337.5pt(6.25x4.6875in)로 그려진다. 150dpi면 938x704px.
@@ -151,5 +152,88 @@ def test_small_jpeg_saving_keeps_original_stream() -> None:
         stream.ColorSpace = Name.DeviceRGB
         stream.BitsPerComponent = 8
         stream.Filter = Name.DCTDecode
-        _recompress_jpeg(stream, PRESETS[1])
+        _recompress_image(stream, PRESETS[1])
         assert stream.read_raw_bytes() == data
+
+
+def _image_stream(pdf: pikepdf.Pdf, data: bytes, colorspace: object, **extra) -> object:
+    """테스트용 이미지 XObject를 만든다."""
+    stream = pdf.make_stream(data)
+    stream.Type = Name.XObject
+    stream.Subtype = Name.Image
+    stream.Width, stream.Height = 600, 400
+    stream.ColorSpace = colorspace
+    stream.BitsPerComponent = 8
+    for key, value in extra.items():
+        stream[f"/{key}"] = value
+    return stream
+
+
+def test_iccbased_jpeg_is_recompressed_and_keeps_colorspace() -> None:
+    """ICCBased(N=3) JPEG도 다시 압축하고 색 공간 정의는 그대로 둔다."""
+    with Image.effect_noise((600, 400), 35) as noise, BytesIO() as buffer:
+        noise.convert("RGB").save(buffer, format="JPEG", quality=97, exif=b"Exif\x00\x00MM")
+        data = buffer.getvalue()
+    with pikepdf.Pdf.new() as pdf:
+        profile = pdf.make_stream(b"fake profile", N=3)
+        colorspace = Array([Name.ICCBased, profile])
+        stream = _image_stream(pdf, data, colorspace, Filter=Name.DCTDecode)
+        _recompress_image(stream, PRESETS[1])
+        new = stream.read_raw_bytes()
+        assert len(new) < len(data) * 0.9
+        assert stream.ColorSpace[0] == Name.ICCBased
+        with Image.open(BytesIO(new)) as image:
+            assert "exif" not in image.info
+
+
+def test_photo_like_flate_becomes_jpeg_but_line_art_does_not() -> None:
+    """잘 압축되지 않는 Flate 사진은 JPEG로 바꾸고, 단순한 그림은 그대로 둔다."""
+    with pikepdf.Pdf.new() as pdf:
+        with Image.effect_noise((600, 400), 20) as noise:
+            photo = noise.convert("RGB").tobytes()
+        photo_stream = _image_stream(pdf, b"", Name.DeviceRGB)
+        photo_stream.write(zlib.compress(photo), filter=Name.FlateDecode)
+        _recompress_image(photo_stream, PRESETS[1])
+        assert photo_stream.Filter == Name.DCTDecode
+
+        line_art = Image.new("L", (600, 400), 255)
+        line_art.paste(0, (100, 100, 500, 120))
+        art_stream = _image_stream(pdf, b"", Name.DeviceGray)
+        art_stream.write(zlib.compress(line_art.tobytes()), filter=Name.FlateDecode)
+        _recompress_image(art_stream, PRESETS[2])
+        assert art_stream.Filter == Name.FlateDecode
+
+
+def test_output_dir_and_error_messages(sample_pdf: Path, tmp_path: Path) -> None:
+    """저장 폴더를 지정할 수 있고, 실패 원인별로 다른 메시지를 준다."""
+    output_dir = tmp_path / "결과 모음"
+    output_dir.mkdir()
+    result = compress(sample_pdf, PRESETS[1], output_dir=output_dir)
+    assert result.output == output_dir / "압축 시험_압축.pdf"
+    assert not sample_pdf.with_name("압축 시험_압축.pdf").exists()
+
+    missing = compress(sample_pdf.with_name("없는 파일.pdf"), PRESETS[1])
+    assert missing.message == "파일을 찾을 수 없음"
+    no_dir = compress(sample_pdf, PRESETS[1], output_dir=tmp_path / "없는 폴더")
+    assert no_dir.message == "저장 폴더를 찾을 수 없음"
+    assert [p.name for p in sample_pdf.parent.iterdir() if p.suffix == ".tmp"] == []
+
+
+def test_progress_and_cancel(sample_pdf: Path) -> None:
+    """진행률을 0~100으로 알리고, 중지 요청 시 결과와 임시 파일을 남기지 않는다."""
+    seen: list[int] = []
+    result = compress(sample_pdf, PRESETS[1], progress=seen.append)
+    assert result.output is not None
+    assert seen[0] == 0 and seen[-1] == 100 and seen == sorted(seen)
+
+    before = set(sample_pdf.parent.iterdir())
+    stopped = compress(sample_pdf, PRESETS[1], cancelled=lambda: True)
+    assert stopped.message == "중지됨"
+    assert set(sample_pdf.parent.iterdir()) == before
+
+
+def test_object_streams_are_generated(sample_pdf: Path) -> None:
+    """무손실 모드에서도 객체 스트림으로 저장한다."""
+    result = compress(sample_pdf, PRESETS[0])
+    assert result.output is not None
+    assert b"/ObjStm" in result.output.read_bytes()
