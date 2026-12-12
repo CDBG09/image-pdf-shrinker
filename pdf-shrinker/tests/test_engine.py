@@ -1,16 +1,22 @@
 """PDF 압축 결과와 원본 보호를 검증한다."""
 
+from io import BytesIO
 from pathlib import Path
 
 import pikepdf
 import pytest
 from pikepdf import Array, Dictionary, Name, String
+from PIL import Image
+from reportlab.pdfgen.canvas import Canvas
 
-from pdf_shrinker.engine import PRESETS, compress
+from pdf_shrinker.engine import PRESETS, _recompress_jpeg, _target_size, compress
 
 
-@pytest.mark.parametrize(("preset_index", "width"), [(1, 2400), (2, 2000)])
-def test_compress_preserves_document(sample_pdf: Path, preset_index: int, width: int) -> None:
+# 가상 사진(2400x1800px)은 450x337.5pt(6.25x4.6875in)로 그려진다. 150dpi면 938x704px.
+@pytest.mark.parametrize(("preset_index", "width", "height"), [(1, 2400, 1800), (2, 938, 704)])
+def test_compress_preserves_document(
+    sample_pdf: Path, preset_index: int, width: int, height: int
+) -> None:
     """텍스트 스트림, 페이지 크기, 링크, 책갈피와 원본을 보존한다."""
     original = sample_pdf.read_bytes()
     result = compress(sample_pdf, PRESETS[preset_index])
@@ -28,7 +34,7 @@ def test_compress_preserves_document(sample_pdf: Path, preset_index: int, width:
         assert after.docinfo["/Title"] == before.docinfo["/Title"]
         image = next(iter(after.pages[0].get_images().values()))
         assert image.Width == width
-        assert image.Height == width * 3 // 4
+        assert image.Height == height
 
 
 def test_lossless_keeps_image(sample_pdf: Path) -> None:
@@ -98,3 +104,52 @@ def test_signature_dictionary_is_skipped(sample_pdf: Path) -> None:
     result = compress(source, PRESETS[1])
     assert result.message == "전자서명 포함"
     assert result.output is None
+
+
+def test_target_size_only_shrinks_above_dpi() -> None:
+    """표시 크기 기준 dpi를 넘는 이미지만 줄이고 확대하지 않는다."""
+    assert _target_size((3000, 1500), (10.0, 5.0), 150) == (1500, 750)
+    assert _target_size((1000, 500), (10.0, 5.0), 150) is None
+    assert _target_size((1500, 750), (10.0, 5.0), 150) is None
+
+
+def test_max_preset_keeps_resolution_for_largest_placement(tmp_path: Path) -> None:
+    """같은 이미지가 작게·크게 쓰이면 가장 크게 보이는 곳에 맞춰 해상도를 유지한다."""
+    folder = tmp_path / "가상 문서"
+    folder.mkdir()
+    jpg = folder / "가상 사진.jpg"
+    with Image.effect_noise((2400, 1800), 35) as image:
+        image.save(jpg, quality=96)
+    pdf = BytesIO()
+    canvas = Canvas(pdf, pagesize=(1300, 1000))
+    canvas.drawImage(str(jpg), 10, 10, width=120, height=90)
+    canvas.showPage()
+    # 1200pt = 16.7in. 150dpi로는 2500px이 필요하므로 2400px 원본을 줄이면 안 된다.
+    canvas.drawImage(str(jpg), 50, 50, width=1200, height=900)
+    canvas.showPage()
+    canvas.save()
+    source = folder / "큰 그림.pdf"
+    source.write_bytes(pdf.getvalue())
+
+    result = compress(source, PRESETS[2])
+    assert result.output is not None, result.message
+    with pikepdf.open(result.output) as after:
+        images = [img for page in after.pages for img in page.get_images().values()]
+        assert {(img.Width, img.Height) for img in images} == {(2400, 1800)}
+
+
+def test_small_jpeg_saving_keeps_original_stream() -> None:
+    """다시 인코딩해도 10% 미만으로 줄면 원래 JPEG 데이터를 유지한다."""
+    with Image.effect_noise((600, 400), 35) as noise, BytesIO() as buffer:
+        noise.convert("RGB").save(buffer, format="JPEG", quality=78, optimize=True)
+        data = buffer.getvalue()
+    with pikepdf.Pdf.new() as pdf:
+        stream = pdf.make_stream(data)
+        stream.Type = Name.XObject
+        stream.Subtype = Name.Image
+        stream.Width, stream.Height = 600, 400
+        stream.ColorSpace = Name.DeviceRGB
+        stream.BitsPerComponent = 8
+        stream.Filter = Name.DCTDecode
+        _recompress_jpeg(stream, PRESETS[1])
+        assert stream.read_raw_bytes() == data

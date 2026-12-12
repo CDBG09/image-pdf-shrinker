@@ -64,7 +64,11 @@ class Batch(QThread):
             if self.isInterruptionRequested():
                 break
             self.processing.emit(row)
-            self.completed.emit(row, compress(path, self.preset))
+            try:
+                result = compress(path, self.preset)
+            except Exception:  # noqa: BLE001 - 한 파일의 예외로 나머지 작업을 멈추지 않는다.
+                result = Result("처리 중 오류")
+            self.completed.emit(row, result)
 
 
 def _size(size: int) -> str:

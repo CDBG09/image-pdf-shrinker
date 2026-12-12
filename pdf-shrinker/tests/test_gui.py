@@ -35,3 +35,27 @@ def test_drop_and_compress_batch(qtbot, sample_pdf: Path) -> None:
     assert "1개 저장" in window.summary.text()
     window.table.selectRow(1)
     assert window.open_result.isEnabled()
+
+
+def test_unexpected_error_does_not_stop_batch(qtbot, sample_pdf: Path, monkeypatch) -> None:
+    """한 파일에서 예상하지 못한 예외가 나도 다음 파일을 계속 처리한다."""
+    from pdf_shrinker import gui
+
+    failing = sample_pdf.with_name("가상 오류.pdf")
+    failing.write_bytes(sample_pdf.read_bytes())
+    real_compress = gui.compress
+
+    def flaky(path: Path, preset):
+        if path == failing:
+            raise MemoryError
+        return real_compress(path, preset)
+
+    monkeypatch.setattr(gui, "compress", flaky)
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([failing, sample_pdf])
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=10000)
+    assert window.table.item(0, 3).text() == "처리 중 오류"
+    assert window.table.item(1, 3).text().endswith(" 감소")
+    assert "중지됨" not in window.summary.text()
