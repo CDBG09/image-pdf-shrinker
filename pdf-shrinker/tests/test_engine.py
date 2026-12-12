@@ -237,3 +237,44 @@ def test_object_streams_are_generated(sample_pdf: Path) -> None:
     result = compress(sample_pdf, PRESETS[0])
     assert result.output is not None
     assert b"/ObjStm" in result.output.read_bytes()
+
+
+def test_soft_mask_is_not_lossy_compressed(tmp_path: Path) -> None:
+    """투명도 마스크 픽셀은 그대로 두고, 마스크가 없는 사진은 계속 압축한다."""
+    source = tmp_path / "가상 투명 문서.pdf"
+    with Image.effect_noise((600, 400), 20) as noise:
+        photo = noise.convert("RGB").tobytes()
+        # 반투명 그라데이션 위에 잡음과 뚜렷한 경계를 넣어 JPEG 변환 조건을 충족시킨다.
+        mask = Image.linear_gradient("L").resize((600, 400))
+        mask.paste(noise.crop((0, 0, 300, 400)), (0, 0))
+        mask.paste(0, (450, 100, 550, 300))
+        alpha = mask.tobytes()
+    with pikepdf.Pdf.new() as pdf:
+        soft_mask = _image_stream(pdf, b"", Name.DeviceGray)
+        soft_mask.write(zlib.compress(alpha), filter=Name.FlateDecode)
+        masked = _image_stream(pdf, b"", Name.DeviceRGB)
+        masked.write(zlib.compress(photo), filter=Name.FlateDecode)
+        masked.SMask = soft_mask
+        plain = _image_stream(pdf, b"", Name.DeviceRGB)
+        plain.write(zlib.compress(photo), filter=Name.FlateDecode)
+        page = pdf.add_blank_page(page_size=(612, 792))
+        page.Resources = Dictionary(XObject=Dictionary(Im0=masked, Im1=plain))
+        page.Contents = pdf.make_stream(
+            b"q 300 0 0 200 0 0 cm /Im0 Do Q q 300 0 0 200 0 400 cm /Im1 Do Q"
+        )
+        pdf.save(source)
+
+    # 마스크만 따로 보면 JPEG 변환 조건을 충족한다(제외하지 않으면 손실 압축된다).
+    with pikepdf.Pdf.new() as pdf:
+        alone = _image_stream(pdf, b"", Name.DeviceGray)
+        alone.write(zlib.compress(alpha), filter=Name.FlateDecode)
+        _recompress_image(alone, PRESETS[1])
+        assert alone.Filter == Name.DCTDecode
+
+    result = compress(source, PRESETS[1])
+    assert result.output is not None, result.message
+    with pikepdf.open(result.output) as after:
+        images = after.pages[0].Resources.XObject
+        assert images.Im0.SMask.Filter == Name.FlateDecode
+        assert images.Im0.SMask.read_bytes() == alpha
+        assert images.Im1.Filter == Name.DCTDecode

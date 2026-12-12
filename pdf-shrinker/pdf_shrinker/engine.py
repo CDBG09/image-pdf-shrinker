@@ -228,6 +228,22 @@ def _target_size(
 _BLOCKING_KEYS = ("/Mask", "/SMask", "/SMaskInData", "/ImageMask", "/Decode", "/Alternates")
 
 
+def _mask_images(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
+    """다른 이미지의 /SMask·/Mask로 쓰이는 이미지 객체 번호를 모은다.
+
+    마스크는 투명도와 경계를 정하므로 JPEG로 바꾸면 반투명 영역과 가장자리가 번진다.
+    """
+    masks: set[tuple[int, int]] = set()
+    for obj in pdf.objects:
+        if not isinstance(obj, pikepdf.Stream) or obj.get("/Subtype") != Name.Image:
+            continue
+        for key in ("/SMask", "/Mask"):
+            mask = obj.get(key)
+            if isinstance(mask, pikepdf.Stream):
+                masks.add(mask.objgen)
+    return masks
+
+
 def _color_mode(colorspace: object) -> str | None:
     """PDF 색 공간을 Pillow 모드로 바꾼다. 다시 인코딩할 수 없는 색 공간이면 None."""
     if colorspace == Name.DeviceRGB:
@@ -406,10 +422,12 @@ def compress(
                         shown, unsafe = {}, set()
                     for key in unsafe:
                         shown.pop(key, None)
+                masks = _mask_images(pdf)
                 objects = list(pdf.objects)
                 for index, obj in enumerate(objects):
                     _check(cancelled)
-                    _recompress_image(obj, preset, shown.get(obj.objgen))
+                    if obj.objgen not in masks:
+                        _recompress_image(obj, preset, shown.get(obj.objgen))
                     _report(progress, 10 + 70 * (index + 1) / len(objects))
             _check(cancelled)
             pdf.remove_unreferenced_resources()
