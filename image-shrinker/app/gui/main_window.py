@@ -9,6 +9,7 @@ from PySide6.QtGui import (
     QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QImage,
     QKeySequence,
     QShortcut,
@@ -40,6 +41,9 @@ from app.gui.workers import BatchThread, EstimateThread, InputThread
 from app.jobs import INPUT_FORMATS, ImagePreview, Job, JobStatus, Result, Summary
 from app.settings import Settings, load_settings, save_settings
 
+# 개발 환경에서는 저장소의 assets, 빌드본에서는 PyInstaller가 푼 assets를 가리킨다.
+APP_ICON = Path(__file__).resolve().parents[2] / "assets" / "icon.ico"
+
 
 class MainWindow(QMainWindow):
     """메인 창에서 입력 목록, 압축 옵션과 진행 상태를 관리한다."""
@@ -68,6 +72,8 @@ class MainWindow(QMainWindow):
         self._pick_buttons: list[QPushButton] = []
         self.model = FileTableModel()
         self.setWindowTitle(strings.TITLE)
+        if APP_ICON.is_file():
+            self.setWindowIcon(QIcon(str(APP_ICON)))
         self.setMinimumSize(950, 580)
         self.resize(*settings.window_size)
         self.setAcceptDrops(True)

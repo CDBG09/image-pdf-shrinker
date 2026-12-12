@@ -22,6 +22,8 @@ datas, binaries = [], []
 for package in ("PIL", "pillow_heif"):
     binaries.extend(collect_dynamic_libs(package))
     datas, binaries = collect_delvewheel_libs_directory(package, datas=datas, binaries=binaries)
+if icon.is_file():
+    datas.append((str(icon), "assets"))  # 창 제목줄 아이콘
 
 # Qt의 Windows wheel은 OS가 제공하는 비버전 ICU DLL을 사용한다.
 # PATH에서 같은 이름의 별도 ICU가 수집되면 Qt가 필요한 심볼을 찾지 못한다.

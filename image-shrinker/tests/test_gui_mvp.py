@@ -237,3 +237,13 @@ def test_status_shows_metadata_warning(qtbot: QtBot, tmp_path: Path) -> None:
     assert model.index(0, 6).data(Qt.ItemDataRole.ToolTipRole) == METADATA_WARNING
     assert model.index(1, 6).data() == strings.JOB_STATES["done"]
     assert model.index(1, 6).data(Qt.ItemDataRole.ToolTipRole) == strings.ORIGINAL_USED
+
+
+def test_window_uses_app_icon(window: MainWindow) -> None:
+    """앱 아이콘 파일이 모든 크기를 담고 메인 창에 적용된다."""
+    from app.gui.main_window import APP_ICON
+
+    assert APP_ICON.is_file()
+    with Image.open(APP_ICON) as icon:
+        assert {16, 24, 32, 48, 64, 128, 256} <= {w for w, _ in icon.info["sizes"]}
+    assert not window.windowIcon().isNull()
