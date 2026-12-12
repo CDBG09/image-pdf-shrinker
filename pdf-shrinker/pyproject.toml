@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-shrinker"
+version = "0.1.0"
+description = "PDF 용량을 줄이는 오프라인 Windows 데스크톱 프로그램"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["pikepdf>=10.18,<11", "Pillow>=11.3", "PySide6-Essentials>=6.8,<7"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-qt", "reportlab", "ruff"]
+build = ["pyinstaller"]
+
+[tool.setuptools.packages.find]
+include = ["pdf_shrinker"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
