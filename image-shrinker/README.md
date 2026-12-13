@@ -36,7 +36,7 @@ pytest -q
 
 ## Windows 설치 및 실행
 
-`image-shrinker-setup-0.1.0.exe`를 실행하면 현재 사용자 계정에 설치됩니다. 설치 후 시작 메뉴에서 **이미지 용량 줄이기**를 실행하세요. 바탕 화면 바로가기는 설치 중 선택할 수 있습니다. 제거는 Windows의 **설치된 앱**에서 할 수 있습니다.
+`image-shrinker-setup-0.2.0.exe`를 실행하면 현재 사용자 계정에 설치됩니다. 설치 후 시작 메뉴에서 **이미지 용량 줄이기**를 실행하세요. 바탕 화면 바로가기는 설치 중 선택할 수 있습니다. 제거는 Windows의 **설치된 앱**에서 할 수 있습니다.
 
 이 패키지는 Windows 10 1809 이상 또는 Windows 11의 x64 환경을 대상으로 합니다. 검증은 Windows 11에서 진행했습니다. [Qt 6.12 Windows 지원 범위](https://doc.qt.io/qt-6.12/windows.html)
 
@@ -62,8 +62,8 @@ $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 
 | 빌드 | 실행 파일 폴더 | 설치 프로그램 |
 | --- | --- | --- |
-| 기본 폴더형 | `dist\onedir\image-shrinker` | `dist\installer\image-shrinker-setup-0.1.0.exe` |
-| 단일 파일형 | `dist\onefile\image-shrinker` | `dist\installer\image-shrinker-setup-0.1.0-onefile.exe` |
+| 기본 폴더형 | `dist\onedir\image-shrinker` | `dist\installer\image-shrinker-setup-0.2.0.exe` |
+| 단일 파일형 | `dist\onefile\image-shrinker` | `dist\installer\image-shrinker-setup-0.2.0-onefile.exe` |
 
 Windows x64에서 빌드한 0.1.0의 크기입니다. 빌드 환경과 라이브러리 버전에 따라 달라질 수 있습니다.
 
