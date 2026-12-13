@@ -1,10 +1,10 @@
 """인코딩된 결과나 원본을 원자적으로 저장한다."""
 
 import os
+import secrets
 from itertools import count
 from pathlib import Path
 from shutil import copyfileobj
-from tempfile import NamedTemporaryFile
 from time import perf_counter
 
 from app.engine.models import Job, Result, SaveMode
@@ -20,6 +20,27 @@ def plan_output_path(
         return source.with_name(f"{source.stem}_compressed{extension}")
     folder = output_root if output_root is not None else source.parent / "compressed"
     return folder / f"{source.stem}{extension}"
+
+
+_TEMP_ATTEMPTS = 100
+
+
+def create_temp_file(
+    directory: Path, prefix: str = "tmp", suffix: str = ".tmp"
+) -> tuple[int, Path]:
+    """임시 파일을 새로 만들어 (파일 기술자, 경로)를 돌려준다.
+
+    tempfile은 Windows에서 쓰기 권한이 없을 때 생기는 PermissionError를 이름 충돌로 보고
+    사실상 끝없이 다시 시도한다. 여기서는 이름 충돌만 다시 시도하고 권한 오류는 바로 올린다.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(_TEMP_ATTEMPTS):
+        path = directory / f"{prefix}{secrets.token_hex(8)}{suffix}"
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"임시 파일 이름을 만들지 못했습니다: {directory}")
 
 
 def _publish_new_file(temporary: Path, destination: Path) -> Path:
@@ -63,8 +84,8 @@ def write_result(data: bytes, job: Job) -> Result:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
-        with NamedTemporaryFile(dir=destination.parent, suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
+        descriptor, temporary = create_temp_file(destination.parent)
+        with os.fdopen(descriptor, "wb") as stream:
             if use_source:
                 with source.open("rb") as original:
                     copyfileobj(original, stream)

@@ -10,22 +10,31 @@ from app.engine.writer import plan_output_path
 INPUT_FORMATS = {
     ".jpg": "JPEG",
     ".jpeg": "JPEG",
+    ".jpe": "JPEG",
+    ".jfif": "JPEG",
     ".png": "PNG",
     ".webp": "WEBP",
+    ".avif": "AVIF",
+    ".tif": "TIFF",
+    ".tiff": "TIFF",
     ".heic": "HEIF",
     ".heif": "HEIF",
     ".bmp": "BMP",
 }
 
 
-def _inside_output_folder(path: Path) -> bool:
-    """경로가 예약된 `compressed` 폴더 안에 있는지 확인한다."""
-    return any(part.casefold() == "compressed" for part in path.parts)
+def _is_output_folder(folder: Path) -> bool:
+    """이 프로그램이 결과를 저장하는 `compressed` 폴더인지 이름으로 확인한다.
+
+    더 위쪽 조상 폴더의 이름은 보지 않는다. `D:\\Compressed\\2024 여행`처럼 사용자가
+    만든 폴더 아래의 사진까지 빠지지 않게 한다.
+    """
+    return folder.name.casefold() == "compressed"
 
 
 def iter_folder_files(folder: Path, recursive: bool) -> Iterator[Path]:
     """하위 결과 폴더와 정션을 건너뛰며 일반 파일을 찾는다."""
-    if _inside_output_folder(folder.resolve()):
+    if _is_output_folder(folder.resolve()):
         return
     for directory, children, filenames in folder.walk():
         children[:] = (
@@ -60,7 +69,7 @@ def collect_jobs(
             if source_format is None:
                 continue
             canonical = path.resolve()
-            if canonical in jobs or _inside_output_folder(canonical.parent):
+            if canonical in jobs or _is_output_folder(canonical.parent):
                 continue
 
             folder = output_root

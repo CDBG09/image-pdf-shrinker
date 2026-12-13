@@ -16,11 +16,24 @@ FORMAT_EXTENSIONS = {
 }
 
 
+# 원본 유지를 골랐을 때 그대로 쓸 수 없거나 압축되지 않는 포맷을 바꿀 대상.
+# HEIF는 쓰기를 지원하지 않고, BMP·TIFF는 PNG로 바꿔야 무손실로 용량이 준다.
+KEEP_REPLACEMENTS = {"HEIF": "JPEG", "BMP": "PNG", "TIFF": "PNG"}
+
+
 def resolve_format(source_format: str, requested: OutputFormat) -> str:
-    """출력 포맷을 고르고 HEIF 원본 유지 요청은 JPEG로 변환한다."""
+    """출력 포맷을 고르고 원본 유지 요청은 KEEP_REPLACEMENTS에 따라 바꾼다."""
     if requested != "keep":
         return requested.upper()
-    return "JPEG" if source_format == "HEIF" else source_format
+    return KEEP_REPLACEMENTS.get(source_format, source_format)
+
+
+def _to_8bit(img: Image.Image) -> Image.Image:
+    """16비트 회색조(I;16, I) 이미지를 밝기 비율을 유지한 8비트 회색조로 바꾼다.
+
+    그냥 변환하면 255를 넘는 값이 모두 흰색으로 잘린다.
+    """
+    return img.convert("I").point(lambda value: value / 256).convert("L")
 
 
 def _to_rgb(img: Image.Image, profile: bytes | None) -> tuple[Image.Image, bytes | None]:
@@ -68,6 +81,8 @@ def encode(img: Image.Image, fmt: str, quality: int, metadata: ImageMetadata) ->
     fmt = fmt.upper()
     profile = metadata.icc_profile
     settings = {}
+    if img.mode.startswith("I") and fmt != "PNG":
+        img = _to_8bit(img)
     if fmt == "JPEG":
         img, profile = _jpeg_image(img, profile)
         settings.update(optimize=True, progressive=True, quality=quality)

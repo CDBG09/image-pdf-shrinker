@@ -27,6 +27,12 @@ MAX_QUALITY_STEPS = 7
 MAX_SHRINK_STEPS = 3
 SHRINK_FACTOR = 0.85
 TARGET_WARNING = "목표 용량까지 줄이지 못해 가장 작게 압축한 결과를 저장했습니다."
+# Windows의 긴 경로 설정이 꺼져 있으면 260자 이상 경로에 파일을 만들 수 없다.
+MAX_PATH = 260
+PATH_TOO_LONG = "저장 경로가 너무 깁니다. 더 짧은 폴더에 저장하세요."
+# 다른 프로그램이 파일을 공유 없이 열어 둔 경우의 Windows 오류 번호.
+ERROR_SHARING_VIOLATION = 32
+FILE_IN_USE = "다른 프로그램에서 파일을 사용 중입니다. 그 프로그램을 닫고 다시 시도하세요."
 METADATA_WARNING = (
     "용량이 줄지 않아 원본을 사용했습니다. 선택한 메타데이터 제거가 적용되지 않았습니다."
 )
@@ -93,6 +99,7 @@ def _process(
     """한 파일을 압축하고, write가 거짓이면 저장하지 않고 예상 결과만 돌려준다."""
     started = perf_counter()
     input_bytes = 0
+    output: Path | None = None
     try:
         stat = input_path.stat()
         if not S_ISREG(stat.st_mode):
@@ -127,8 +134,8 @@ def _process(
         warnings = []
         if target is not None and result.output_bytes > target:
             warnings.append(TARGET_WARNING)
-        if result.used_original and options.metadata != "keep":
-            # 원본 바이트를 그대로 쓰면 GPS·EXIF도 그대로 남는다.
+        if result.used_original and options.metadata != "keep" and loaded.format != "BMP":
+            # 원본 바이트를 그대로 쓰면 GPS·EXIF도 그대로 남는다. BMP에는 EXIF가 없다.
             warnings.append(METADATA_WARNING)
         if warnings:
             result.warning = "\n".join(warnings)
@@ -137,10 +144,16 @@ def _process(
         result = Result(input_bytes, 0, 0.0, 0, error=str(error))
     except FileNotFoundError:
         _log.warning("경로 없음: %s", input_path, exc_info=True)
-        result = Result(input_bytes, 0, 0.0, 0, error="입력 파일이나 저장 경로를 찾을 수 없습니다.")
-    except PermissionError:
+        message = "입력 파일이나 저장 경로를 찾을 수 없습니다."
+        if output is not None and len(str(output)) >= MAX_PATH and input_path.exists():
+            message = PATH_TOO_LONG
+        result = Result(input_bytes, 0, 0.0, 0, error=message)
+    except PermissionError as error:
         _log.warning("권한 오류: %s", input_path, exc_info=True)
-        result = Result(input_bytes, 0, 0.0, 0, error="파일을 읽거나 저장할 권한이 없습니다.")
+        message = "파일을 읽거나 저장할 권한이 없습니다."
+        if getattr(error, "winerror", None) == ERROR_SHARING_VIOLATION:
+            message = FILE_IN_USE
+        result = Result(input_bytes, 0, 0.0, 0, error=message)
     except Exception:  # noqa: BLE001 - 파일 단위 실패 격리 경계.
         _log.exception("압축 실패: %s", input_path)
         result = Result(input_bytes, 0, 0.0, 0, error="이미지를 처리하거나 저장하지 못했습니다.")

@@ -7,7 +7,11 @@ from typing import BinaryIO
 import pillow_heif
 from PIL import Image, UnidentifiedImageError
 
-SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "AVIF", "BMP", "HEIF")
+SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "AVIF", "BMP", "TIFF", "HEIF")
+# Pillow는 이 값의 2배를 넘는 이미지를 압축 폭탄으로 보고 거부한다. 기본값(약 1.8억 화소)은
+# 2억 화소 휴대폰 사진(16320x12240)까지 막으므로 4억 화소까지 허용한다.
+MAX_IMAGE_PIXELS = 200_000_000
+TOO_LARGE_MESSAGE = "이미지가 너무 큽니다 (4억 화소 초과)."
 # 휴대폰·카메라 사진은 대표 이미지 뒤에 미리보기, 깊이, HDR 이미지를 함께 담는 경우가 많다.
 # 이 포맷들은 애니메이션이 아니므로 대표(첫) 이미지만 압축한다.
 PRIMARY_IMAGE_FORMATS = {"MPO": "JPEG", "HEIF": "HEIF"}
@@ -26,6 +30,9 @@ class LoadedImage:
     icc_profile: bytes | None
     format: str
     input_bytes: int
+
+
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 def register_image_formats() -> None:
@@ -64,7 +71,9 @@ def load_image(path: Path) -> LoadedImage:
                 if fmt in PRIMARY_IMAGE_FORMATS:
                     fmt = PRIMARY_IMAGE_FORMATS[fmt]
                 elif getattr(image, "is_animated", False):
-                    raise UnsupportedImageError("움직이는(여러 프레임) 이미지는 지원하지 않습니다.")
+                    raise UnsupportedImageError(
+                        "움직이는 이미지나 여러 페이지(프레임) 이미지는 지원하지 않습니다."
+                    )
                 image.load()
                 return LoadedImage(
                     image.copy(),
@@ -73,8 +82,9 @@ def load_image(path: Path) -> LoadedImage:
                     fmt,
                     input_bytes,
                 )
+        except Image.DecompressionBombError as error:
+            raise UnsupportedImageError(TOO_LARGE_MESSAGE) from error
         except (
-            Image.DecompressionBombError,
             EOFError,
             OSError,
             RuntimeError,
