@@ -8,7 +8,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QPointF, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
     QBrush,
     QCloseEvent,
@@ -21,6 +21,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPaintEvent,
+    QPen,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -95,7 +96,7 @@ STYLE = """
 QWidget#window { background: #f7f8fc; color: #1c233a; }
 QWidget { font-size: 13px; }
 QLabel#title { font-size: 22px; font-weight: 700; }
-QLabel#subtitle, QLabel#detail { color: #4d5873; }
+QLabel#detail { color: #4d5873; }
 QWidget#drop { background: #eeefff; border: 1px dashed #8479ca; border-radius: 12px; }
 QWidget#drop[active="true"] { background: #ddd8ff; border: 2px solid #5139aa; }
 QLabel#dropText { color: #322466; font-size: 16px; font-weight: 600; }
@@ -106,6 +107,15 @@ QPushButton:focus, QComboBox:focus { border: 2px solid #624ac0; padding: 6px 12p
 QPushButton#start { background: #5139aa; color: white; border-color: #5139aa; font-weight: 700; }
 QPushButton#start:hover { background: #412b91; }
 QPushButton#start:focus { border: 2px solid #241659; }
+QComboBox { padding-right: 34px; }
+QComboBox:focus { padding-right: 33px; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right;
+                       width: 30px; border: 0; background: transparent; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QComboBox QAbstractItemView { background: white; border: 1px solid #c8cede; padding: 4px;
+                              outline: 0; selection-background-color: #e3e1fc;
+                              selection-color: #22143f; }
+QComboBox:disabled { background: #eef0f6; color: #626c83; border-color: #d7dbea; }
 QPushButton:disabled, QPushButton#start:disabled { background: #eef0f6; color: #626c83;
                                                  border-color: #d7dbea; }
 QTableWidget { background: white; alternate-background-color: #f8f9fd;
@@ -227,6 +237,27 @@ class FileTable(QTableWidget):
             painter.end()
 
 
+class ChevronComboBox(QComboBox):
+    """기본 화살표 대신 오른쪽에 얇은 꺾쇠(⌄)를 그리는 드롭다운."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """스타일시트로 그린 상자 위에 상태에 맞는 색으로 꺾쇠를 그린다."""
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = "#4d5873" if self.isEnabled() else "#a3abbe"
+        pen = QPen(QColor(color), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        x = self.width() - 19
+        y = self.height() / 2
+        painter.drawPolyline(
+            [QPointF(x - 4.5, y - 2.2), QPointF(x, y + 2.3), QPointF(x + 4.5, y - 2.2)]
+        )
+        painter.end()
+
+
 def _expand(paths: Iterable[Path]) -> tuple[list[Path], int, int]:
     """폴더는 하위 폴더까지 PDF를 찾아 펼친다.
 
@@ -276,9 +307,6 @@ class Window(QWidget):
         layout.setSpacing(12)
         title = QLabel("PDF 용량 줄이기", objectName="title")
         layout.addWidget(title)
-        layout.addWidget(
-            QLabel("내 PC에서만 압축하고 원본은 그대로 둡니다.", objectName="subtitle")
-        )
 
         drop = self.drop = QWidget(objectName="drop")
         drop_layout = QHBoxLayout(drop)
@@ -319,7 +347,7 @@ class Window(QWidget):
         delete.activated.connect(self._remove_selected)
 
         options = QHBoxLayout()
-        self.preset = QComboBox()
+        self.preset = ChevronComboBox()
         self.preset.addItems([preset.label for preset in PRESETS])
         for index, preset in enumerate(PRESETS):
             self.preset.setItemData(index, preset.description, Qt.ItemDataRole.ToolTipRole)
@@ -329,7 +357,7 @@ class Window(QWidget):
         self.preset.setAccessibleName("압축 방식")
         options.addWidget(preset_label)
         options.addWidget(self.preset)
-        self.detail = QLabel(PRESETS[saved_preset].description, objectName="detail")
+        self.detail = QLabel(PRESETS[saved_preset].expected, objectName="detail")
         self.detail.setWordWrap(True)
         self.preset.currentIndexChanged.connect(self._set_preset_detail)
         options.addWidget(self.detail, 1)
@@ -521,8 +549,8 @@ class Window(QWidget):
         self.table.setItem(row, 3, item)
 
     def _set_preset_detail(self, index: int) -> None:
-        """선택한 압축 방식의 설명을 표시한다."""
-        self.detail.setText(PRESETS[index].description)
+        """선택한 압축 방식의 예상 축소 비율을 표시한다."""
+        self.detail.setText(PRESETS[index].expected)
 
     def _selected_rows(self) -> list[int]:
         """선택한 행 번호를 오름차순으로 돌려준다."""

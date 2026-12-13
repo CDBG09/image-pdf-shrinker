@@ -15,9 +15,13 @@ from PIL import Image
 
 @dataclass(frozen=True, slots=True)
 class Preset:
-    """PDF 속 이미지에 적용할 설정."""
+    """PDF 속 이미지에 적용할 설정.
+
+    expected는 화면에 그대로 보여 줄 예상 축소 비율, description은 목록 항목 툴팁용 설명.
+    """
 
     label: str
+    expected: str
     description: str
     quality: int | None = None
     target_dpi: int | None = None
@@ -26,17 +30,19 @@ class Preset:
 PRESETS = (
     Preset(
         "원본 화질",
-        "화질은 그대로 두고 PDF 내부 데이터만 정리합니다. 보통 약간(약 0~10%) 줄어듭니다.",
+        "예상 축소 약 0~10%",
+        "화질은 그대로 두고 PDF 내부 데이터만 정리합니다.",
     ),
     Preset(
         "균형",
-        "사진 화질을 눈에 띄지 않게 낮춥니다. 사진이 많은 문서는 약 20~50% 줄어듭니다.",
+        "예상 축소 약 20~50% (사진이 많은 문서 기준)",
+        "사진 화질을 눈에 띄지 않게 낮춥니다.",
         78,
     ),
     Preset(
         "최대 압축",
-        "사진을 화면·인쇄용 해상도(150dpi)로 줄여 조금 흐려질 수 있습니다. "
-        "사진이 많은 문서는 약 50~80% 줄어듭니다.",
+        "예상 축소 약 50~80% (사진이 많은 문서 기준)",
+        "사진을 화면·인쇄용 해상도(150dpi)로 줄여 조금 흐려질 수 있습니다.",
         62,
         150,
     ),
