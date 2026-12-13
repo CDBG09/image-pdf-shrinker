@@ -157,7 +157,7 @@ def test_open_folder_uses_result_location(qtbot, sample_pdf: Path, monkeypatch) 
 
 
 def test_settings_are_remembered(qtbot, settings_file: Path, tmp_path: Path) -> None:
-    """압축 방식과 저장 폴더만 저장하고, 다음 실행 때 다시 불러온다."""
+    """압축 방식, 고급 설정, 저장 폴더를 저장하고 다음 실행 때 다시 불러온다."""
     import json
 
     output_dir = tmp_path / "결과 모음"
@@ -169,6 +169,9 @@ def test_settings_are_remembered(qtbot, settings_file: Path, tmp_path: Path) -> 
     assert json.loads(settings_file.read_text(encoding="utf-8")) == {
         "preset": 2,
         "output_dir": str(output_dir),
+        "quality": 62,
+        "dpi": 150,
+        "advanced_open": False,
     }
 
     again = Window()
@@ -284,3 +287,70 @@ def test_previous_output_in_list_is_not_overwritten(qtbot, sample_pdf: Path) -> 
         qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
         qtbot.waitUntil(lambda: window.batch is None, timeout=20000)
         assert {path: digest(path) for path in window.paths} == before
+
+
+def test_summary_does_not_say_nothing_to_shrink_when_all_failed(qtbot, tmp_path: Path) -> None:
+    """모두 실패했으면 '줄일 수 있는 PDF가 없었습니다' 대신 실패 개수만 알린다."""
+    broken = tmp_path / "가상 폴더" / "손상 문서.pdf"
+    broken.parent.mkdir()
+    broken.write_bytes(b"not a PDF")
+    window = Window()
+    qtbot.addWidget(window)
+    window._add([broken])
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=10000)
+    assert "줄일 수 있는 PDF가 없었습니다" not in window.summary.text()
+    assert "실패 1개" in window.summary.text()
+
+
+def test_advanced_settings_make_custom_preset(qtbot, settings_file: Path) -> None:
+    """고급 설정 값을 바꾸면 사용자 지정이 되고, 그 값으로 압축하며 다음 실행에 남는다."""
+    from pdf_shrinker.gui import CUSTOM, QUALITY_KEEP
+
+    window = Window()
+    qtbot.addWidget(window)
+    assert not window.advanced_fields.isVisibleTo(window)
+    window.advanced.click()
+    assert window.advanced_fields.isVisibleTo(window)
+    assert window.quality.value() == 78
+    assert window.dpi.currentData() is None
+
+    window.preset.setCurrentIndex(2)
+    assert (window.quality.value(), window.dpi.currentData()) == (62, 150)
+    assert window.preset.currentIndex() == 2
+
+    window.quality.setValue(50)
+    window.dpi.setCurrentIndex(window.dpi.findData(100))
+    assert window.preset.currentIndex() == CUSTOM
+    assert "문서마다 다름" in window.detail.text()
+    preset = window.current_preset()
+    assert (preset.quality, preset.target_dpi) == (50, 100)
+
+    again = Window()
+    qtbot.addWidget(again)
+    assert again.preset.currentIndex() == CUSTOM
+    assert (again.quality.value(), again.dpi.currentData()) == (50, 100)
+    assert again.advanced.isChecked()
+
+    again.quality.setValue(QUALITY_KEEP)
+    assert again.quality_value.text() == "원본"
+    assert not again.dpi.isEnabled()
+    kept = again.current_preset()
+    assert (kept.quality, kept.target_dpi) == (None, None)
+
+    again.preset.setCurrentIndex(0)
+    assert again.quality.value() == QUALITY_KEEP
+
+
+def test_custom_preset_compresses_with_chosen_values(qtbot, sample_pdf: Path) -> None:
+    """사용자 지정 값(낮은 품질, 72dpi)으로 실제 압축한다."""
+    window = Window()
+    qtbot.addWidget(window)
+    window.quality.setValue(40)
+    window.dpi.setCurrentIndex(window.dpi.findData(72))
+    window._add([sample_pdf])
+    qtbot.mouseClick(window.start, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: window.batch is None, timeout=10000)
+    result = window.results[0]
+    assert result is not None and result.output_bytes is not None
+    assert result.output_bytes < result.input_bytes / 2

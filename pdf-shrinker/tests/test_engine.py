@@ -134,6 +134,53 @@ def test_unencrypted_pdf_stays_unencrypted(sample_pdf: Path) -> None:
         assert not output.is_encrypted
 
 
+def _pdf_with_indirect_length(path: Path, photo: bytes) -> None:
+    """이미지 스트림 길이를 정수 간접 객체로 둔 PDF를 직접 쓴다 (일부 스캐너 PDF 구조)."""
+    content = b"q 300 0 0 225 50 400 cm /Im0 Do Q"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+            b"/Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>"
+        ),
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /XObject /Subtype /Image /Width 1200 /Height 900 /ColorSpace /DeviceRGB "
+        b"/BitsPerComponent 8 /Filter /DCTDecode /Length 6 0 R >>\nstream\n"
+        + photo
+        + b"\nendstream",
+        str(len(photo)).encode(),
+    ]
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(data)
+    data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    for offset in offsets:
+        data += b"%010d 00000 n \n" % offset
+    data += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref,
+    )
+    path.write_bytes(bytes(data))
+
+
+def test_indirect_integer_objects_do_not_break_compression(tmp_path: Path) -> None:
+    """정수 간접 객체(예: 스트림 길이)가 있는 PDF도 오류 없이 압축한다."""
+    photo = BytesIO()
+    with Image.effect_noise((1200, 900), 35).convert("RGB") as image:
+        image.save(photo, "JPEG", quality=97)
+    source = tmp_path / "가상 스캔 문서.pdf"
+    _pdf_with_indirect_length(source, photo.getvalue())
+    with pikepdf.open(source) as pdf:
+        assert any(isinstance(obj, int) for obj in pdf.objects)
+    result = compress(source, PRESETS[1])
+    assert result.message == "완료"
+    assert result.output_bytes < result.input_bytes
+
+
 def test_signature_dictionary_is_skipped(sample_pdf: Path) -> None:
     """가상의 PDF 서명 사전이 있는 파일은 재저장하지 않는다."""
     source = sample_pdf.with_name("signed.pdf")

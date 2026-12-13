@@ -480,7 +480,8 @@ def compress(
                 objects = list(pdf.objects)
                 for index, obj in enumerate(objects):
                     _check(cancelled)
-                    if obj.objgen not in masks:
+                    # 정수 같은 간접 객체도 섞여 있으므로 스트림만 다룬다.
+                    if isinstance(obj, pikepdf.Stream) and obj.objgen not in masks:
                         _recompress_image(obj, preset, shown.get(obj.objgen))
                     _report(progress, 10 + 70 * (index + 1) / len(objects))
             _check(cancelled)

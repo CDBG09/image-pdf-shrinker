@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, QThread, QUrl, Signal
@@ -27,14 +28,17 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSlider,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +46,23 @@ from PySide6.QtWidgets import (
 from pdf_shrinker.engine import PRESETS, FileStamp, Preset, Result, compress
 
 DEFAULT_PRESET = 1
+# 압축 방식 목록 끝의 "사용자 지정" 항목. 고급 설정 값으로 압축한다.
+CUSTOM = len(PRESETS)
+CUSTOM_LABEL = "사용자 지정"
+CUSTOM_EXPECTED = "예상 축소는 문서마다 다름 (사진이 많을수록 많이 줄어듦)"
+# 사진 품질 슬라이더 범위. 끝값(QUALITY_KEEP)은 사진을 다시 압축하지 않는다는 뜻이다.
+QUALITY_MIN = 30
+QUALITY_KEEP = 100
+DEFAULT_QUALITY = 78
+# 사진 해상도 상한 선택지 (dpi, 표시 이름). None은 해상도를 줄이지 않는다.
+DPI_CHOICES: tuple[tuple[int | None, str], ...] = (
+    (None, "줄이지 않음"),
+    (300, "300dpi (고품질 인쇄)"),
+    (200, "200dpi"),
+    (150, "150dpi (일반 인쇄)"),
+    (100, "100dpi"),
+    (72, "72dpi (화면용)"),
+)
 ICON = Path(__file__).resolve().parent / "assets" / "app.ico"
 EMPTY_HINT = "PDF나 폴더를 끌어다 놓거나 위의 버튼으로 추가하세요"
 # 이 프로그램이 만든 결과 파일 이름 (예: "보고서_압축.pdf", "보고서_압축 (2).pdf").
@@ -118,6 +139,18 @@ QComboBox QAbstractItemView { background: white; border: 1px solid #c8cede; padd
                               outline: 0; selection-background-color: #e3e1fc;
                               selection-color: #22143f; }
 QComboBox:disabled { background: #eef0f6; color: #626c83; border-color: #d7dbea; }
+QToolButton#advanced { background: transparent; border: 0; color: #3a4561;
+                       font-weight: 600; padding: 2px 0; }
+QToolButton#advanced:hover { color: #5139aa; }
+QToolButton#advanced:focus { color: #5139aa; text-decoration: underline; }
+QWidget#advancedFields { background: white; border: 1px solid #d7dbea; border-radius: 8px; }
+QWidget#advancedFields QLabel { background: transparent; }
+QSlider::groove:horizontal { height: 4px; background: #dfe2ee; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #634bc0; border-radius: 2px; }
+QSlider::handle:horizontal { background: white; border: 2px solid #5139aa; width: 12px;
+                             height: 12px; margin: -6px 0; border-radius: 8px; }
+QSlider::handle:horizontal:disabled { border-color: #a3abbe; }
+QSlider::sub-page:horizontal:disabled { background: #c8cede; }
 QPushButton:disabled, QPushButton#start:disabled { background: #eef0f6; color: #626c83;
                                                  border-color: #d7dbea; }
 QTableWidget { background: white; alternate-background-color: #f8f9fd;
@@ -198,27 +231,66 @@ def default_settings_path() -> Path:
     return (Path(base) if base else Path.home() / ".config") / "PDF-Shrinker" / "settings.json"
 
 
-def load_settings(path: Path) -> tuple[int, Path | None]:
-    """저장해 둔 압축 방식 번호와 저장 폴더를 읽는다. 없거나 잘못되었으면 기본값."""
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """다음 실행 때 되살릴 화면 설정."""
+
+    preset: int = DEFAULT_PRESET
+    output_dir: Path | None = None
+    quality: int = DEFAULT_QUALITY
+    dpi: int | None = None
+    advanced_open: bool = False
+
+
+def custom_preset(quality: int, dpi: int | None) -> Preset:
+    """고급 설정 값으로 만든 압축 방식. 품질이 QUALITY_KEEP이면 사진을 다시 압축하지 않는다."""
+    return Preset(
+        CUSTOM_LABEL,
+        CUSTOM_EXPECTED,
+        "고급 설정에서 고른 사진 품질과 해상도로 압축합니다.",
+        None if quality >= QUALITY_KEEP else quality,
+        None if quality >= QUALITY_KEEP else dpi,
+    )
+
+
+def load_settings(path: Path) -> Settings:
+    """저장해 둔 설정을 읽는다. 없거나 잘못된 값은 기본값으로 바꾼다."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return DEFAULT_PRESET, None
+        return Settings()
     if not isinstance(data, dict):
-        return DEFAULT_PRESET, None
+        return Settings()
     preset = data.get("preset")
-    if not isinstance(preset, int) or not 0 <= preset < len(PRESETS):
+    if not isinstance(preset, int) or isinstance(preset, bool) or not 0 <= preset <= CUSTOM:
         preset = DEFAULT_PRESET
     folder = data.get("output_dir")
     output_dir = Path(folder) if isinstance(folder, str) and folder else None
     if output_dir is not None and not output_dir.is_dir():
         output_dir = None
-    return preset, output_dir
+    quality = data.get("quality")
+    if (
+        not isinstance(quality, int)
+        or isinstance(quality, bool)
+        or not QUALITY_MIN <= quality <= QUALITY_KEEP
+    ):
+        quality = DEFAULT_QUALITY
+    dpi = data.get("dpi")
+    if dpi not in {value for value, _ in DPI_CHOICES} or isinstance(dpi, bool):
+        dpi = None
+    advanced_open = data.get("advanced_open") is True
+    return Settings(preset, output_dir, quality, dpi, advanced_open)
 
 
-def save_settings(path: Path, preset: int, output_dir: Path | None) -> None:
-    """압축 방식 번호와 저장 폴더만 저장한다. 실패해도 프로그램 동작에는 영향이 없다."""
-    data = {"preset": preset, "output_dir": str(output_dir) if output_dir else None}
+def save_settings(path: Path, settings: Settings) -> None:
+    """설정을 저장한다. 실패해도 프로그램 동작에는 영향이 없다."""
+    data = {
+        "preset": settings.preset,
+        "output_dir": str(settings.output_dir) if settings.output_dir else None,
+        "quality": settings.quality,
+        "dpi": settings.dpi,
+        "advanced_open": settings.advanced_open,
+    }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -294,7 +366,8 @@ class Window(QWidget):
         if ICON.is_file():
             self.setWindowIcon(QIcon(str(ICON)))
         self.settings_path = settings_path or default_settings_path()
-        saved_preset, saved_dir = load_settings(self.settings_path)
+        saved = load_settings(self.settings_path)
+        self._applying = False
         self.setAcceptDrops(True)
         self.setMinimumSize(660, 560)
         self.resize(780, 620)
@@ -350,20 +423,69 @@ class Window(QWidget):
 
         options = QHBoxLayout()
         self.preset = ChevronComboBox()
-        self.preset.addItems([preset.label for preset in PRESETS])
+        self.preset.addItems([preset.label for preset in PRESETS] + [CUSTOM_LABEL])
         for index, preset in enumerate(PRESETS):
             self.preset.setItemData(index, preset.description, Qt.ItemDataRole.ToolTipRole)
-        self.preset.setCurrentIndex(saved_preset)
+        self.preset.setItemData(
+            CUSTOM,
+            "고급 설정에서 고른 사진 품질과 해상도로 압축합니다.",
+            Qt.ItemDataRole.ToolTipRole,
+        )
         preset_label = QLabel("압축 방식")
         preset_label.setBuddy(self.preset)
         self.preset.setAccessibleName("압축 방식")
         options.addWidget(preset_label)
         options.addWidget(self.preset)
-        self.detail = QLabel(PRESETS[saved_preset].expected, objectName="detail")
+        self.detail = QLabel(objectName="detail")
         self.detail.setWordWrap(True)
-        self.preset.currentIndexChanged.connect(self._set_preset_detail)
         options.addWidget(self.detail, 1)
+        self.advanced = QToolButton(objectName="advanced")
+        self.advanced.setCheckable(True)
+        self.advanced.setAccessibleName("고급 설정")
+        self.advanced.setToolTip("사진 품질과 해상도를 직접 정합니다.")
+        options.addWidget(self.advanced)
         layout.addLayout(options)
+
+        self.advanced_fields = QWidget(objectName="advancedFields")
+        form = QFormLayout(self.advanced_fields)
+        form.setContentsMargins(14, 10, 14, 10)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        self.quality = QSlider(Qt.Orientation.Horizontal)
+        self.quality.setRange(QUALITY_MIN, QUALITY_KEEP)
+        self.quality.setPageStep(5)
+        self.quality.setAccessibleName("사진 품질")
+        self.quality.setToolTip(
+            "낮출수록 더 많이 줄지만 사진이 거칠어집니다. 맨 오른쪽은 사진을 다시 압축하지 않습니다."
+        )
+        self.quality_value = QLabel()
+        self.quality_value.setMinimumWidth(34)
+        self.quality_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        quality_row = QHBoxLayout()
+        quality_row.addWidget(self.quality, 1)
+        quality_row.addWidget(self.quality_value)
+        form.addRow("사진 품질", quality_row)
+        self.dpi = ChevronComboBox()
+        for value, label in DPI_CHOICES:
+            self.dpi.addItem(label, value)
+        self.dpi.setAccessibleName("사진 해상도")
+        self.dpi.setToolTip(
+            "문서 속 사진을 이 해상도 이하로 줄입니다. 낮을수록 더 많이 줄어듭니다."
+        )
+        form.addRow("사진 해상도", self.dpi)
+        layout.addWidget(self.advanced_fields)
+
+        self._apply_fields(saved.quality, saved.dpi)
+        self.preset.setCurrentIndex(saved.preset)
+        if saved.preset != CUSTOM:
+            self._load_preset_fields(saved.preset)
+        self._set_preset_detail(saved.preset)
+        self.preset.currentIndexChanged.connect(self._preset_changed)
+        self.quality.valueChanged.connect(self._fields_changed)
+        self.dpi.currentIndexChanged.connect(self._fields_changed)
+        self.advanced.setChecked(saved.advanced_open)
+        self._toggle_advanced(saved.advanced_open)
+        self.advanced.toggled.connect(self._toggle_advanced)
 
         location = QHBoxLayout()
         location.addWidget(QLabel("저장 위치"))
@@ -415,8 +537,7 @@ class Window(QWidget):
         self.start.clicked.connect(self._start)
         actions.addWidget(self.start)
         layout.addLayout(actions)
-        self._set_output_dir(saved_dir)
-        self.preset.currentIndexChanged.connect(self._save_settings)
+        self._set_output_dir(saved.output_dir)
 
     def _set_drop_active(self, active: bool) -> None:
         """끌어다 놓는 동안 놓기 영역을 강조한다."""
@@ -466,8 +587,17 @@ class Window(QWidget):
             self._stop()
 
     def _save_settings(self) -> None:
-        """현재 압축 방식과 저장 폴더를 다음 실행을 위해 저장한다."""
-        save_settings(self.settings_path, self.preset.currentIndex(), self.output_dir)
+        """압축 방식, 고급 설정, 저장 폴더를 다음 실행을 위해 저장한다."""
+        save_settings(
+            self.settings_path,
+            Settings(
+                self.preset.currentIndex(),
+                self.output_dir,
+                self.quality.value(),
+                self.dpi.currentData(),
+                self.advanced.isChecked(),
+            ),
+        )
 
     def _pick_folder(self) -> None:
         """폴더를 골라 그 안의 PDF를 하위 폴더까지 추가한다."""
@@ -552,7 +682,58 @@ class Window(QWidget):
 
     def _set_preset_detail(self, index: int) -> None:
         """선택한 압축 방식의 예상 축소 비율을 표시한다."""
-        self.detail.setText(PRESETS[index].expected)
+        self.detail.setText(CUSTOM_EXPECTED if index == CUSTOM else PRESETS[index].expected)
+
+    def current_preset(self) -> Preset:
+        """지금 선택한 압축 방식. 사용자 지정이면 고급 설정 값으로 만든다."""
+        index = self.preset.currentIndex()
+        if index == CUSTOM:
+            return custom_preset(self.quality.value(), self.dpi.currentData())
+        return PRESETS[index]
+
+    def _apply_fields(self, quality: int, dpi: int | None) -> None:
+        """고급 설정 칸에 값을 넣는다. 이때는 사용자 지정으로 바꾸지 않는다."""
+        self._applying = True
+        self.quality.setValue(quality)
+        self.dpi.setCurrentIndex(max(0, self.dpi.findData(dpi)))
+        self._applying = False
+        self._refresh_fields()
+
+    def _load_preset_fields(self, index: int) -> None:
+        """기본 압축 방식의 품질과 해상도를 고급 설정 칸에 보여 준다."""
+        preset = PRESETS[index]
+        quality = QUALITY_KEEP if preset.quality is None else preset.quality
+        self._apply_fields(quality, preset.target_dpi)
+
+    def _preset_changed(self, index: int) -> None:
+        """압축 방식을 바꾸면 설명과 고급 설정 칸을 맞추고 저장한다."""
+        if index != CUSTOM:
+            self._load_preset_fields(index)
+        self._set_preset_detail(index)
+        self._save_settings()
+
+    def _fields_changed(self) -> None:
+        """고급 설정 값을 직접 바꾸면 압축 방식을 사용자 지정으로 바꾼다."""
+        self._refresh_fields()
+        if self._applying:
+            return
+        if self.preset.currentIndex() != CUSTOM:
+            self.preset.setCurrentIndex(CUSTOM)
+        else:
+            self._save_settings()
+
+    def _refresh_fields(self) -> None:
+        """품질 숫자를 표시하고, 사진을 다시 압축하지 않을 때는 해상도 칸을 끈다."""
+        quality = self.quality.value()
+        keep = quality >= QUALITY_KEEP
+        self.quality_value.setText("원본" if keep else str(quality))
+        self.dpi.setEnabled(not keep and self.batch is None)
+
+    def _toggle_advanced(self, expanded: bool) -> None:
+        """고급 설정을 접거나 펼친다."""
+        self.advanced_fields.setVisible(expanded)
+        self.advanced.setText("고급 설정 ▴" if expanded else "고급 설정 ▾")
+        self._save_settings()
 
     def _selected_rows(self) -> list[int]:
         """선택한 행 번호를 오름차순으로 돌려준다."""
@@ -592,6 +773,8 @@ class Window(QWidget):
         self.select.setEnabled(idle)
         self.select_folder.setEnabled(idle)
         self.preset.setEnabled(idle)
+        self.quality.setEnabled(idle)
+        self._refresh_fields()
         self.choose_dir.setEnabled(idle)
         self.reset_dir.setEnabled(idle and self.output_dir is not None)
         self.remove.setEnabled(idle and bool(self._selected_rows()))
@@ -631,7 +814,7 @@ class Window(QWidget):
         self.progress.setValue(0)
         self.progress.show()
         self.summary.setText("압축 준비 중…")
-        self.batch = Batch(tasks, PRESETS[self.preset.currentIndex()], self.output_dir, self)
+        self.batch = Batch(tasks, self.current_preset(), self.output_dir, self)
         self.batch.processing.connect(self._processing)
         self.batch.file_progress.connect(self._file_progress)
         self.batch.completed.connect(self._completed)
@@ -698,7 +881,7 @@ class Window(QWidget):
             saved = sum(result.input_bytes - result.output_bytes for result in outputs)
             parts.append(f"{len(self.paths)}개 중 {len(outputs)}개 저장")
             parts.append(f"{_size(saved)} 절약 ({saved / before:.0%})")
-        elif not stopped:
+        elif not stopped and "failed" not in kinds:
             parts.append("줄일 수 있는 PDF가 없었습니다")
         skipped = sum(
             kind == "skipped" and result.message != "중지됨"
