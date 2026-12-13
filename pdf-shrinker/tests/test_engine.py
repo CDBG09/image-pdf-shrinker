@@ -79,15 +79,59 @@ def test_non_reducing_input_leaves_no_copy(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == [source]
 
 
-@pytest.mark.parametrize("password", ["example", ""])
-def test_encrypted_pdf_is_skipped(sample_pdf: Path, password: str) -> None:
-    """사용자 암호 없이 열리는 암호화 PDF도 건너뛴다."""
+def test_open_password_pdf_is_skipped(sample_pdf: Path) -> None:
+    """열 때 암호를 묻는 PDF는 건너뛰고 이유를 알린다."""
     source = sample_pdf.with_name("encrypted.pdf")
     with pikepdf.open(sample_pdf) as pdf:
-        pdf.save(source, encryption=pikepdf.Encryption(owner="owner", user=password))
+        pdf.save(source, encryption=pikepdf.Encryption(owner="owner", user="example"))
     result = compress(source, PRESETS[1])
-    assert result.message == "보호된 PDF"
+    assert result.message == "열기 암호 있음"
     assert result.output is None
+    assert sorted(path.name for path in source.parent.glob("*.pdf")) == [
+        "encrypted.pdf",
+        "압축 시험.pdf",
+    ]
+
+
+@pytest.mark.parametrize("revision", [3, 6])
+def test_restricted_pdf_keeps_restrictions(sample_pdf: Path, revision: int) -> None:
+    """열기 암호 없이 권한 제한만 있는 PDF는 압축하고 같은 제한을 결과에 다시 건다."""
+    source = sample_pdf.with_name("제한 문서.pdf")
+    allow = pikepdf.Permissions(
+        extract=False, modify_annotation=False, modify_other=False, print_highres=True
+    )
+    with pikepdf.open(sample_pdf) as pdf:
+        pdf.save(
+            source,
+            encryption=pikepdf.Encryption(
+                owner="owner",
+                user="",
+                R=revision,
+                allow=allow,
+                aes=revision >= 4,
+                metadata=revision >= 4,
+            ),
+        )
+    original = source.read_bytes()
+    result = compress(source, PRESETS[1])
+    assert result.message == "완료"
+    assert result.output is not None
+    assert result.output_bytes < result.input_bytes
+    assert source.read_bytes() == original
+    with pikepdf.open(result.output) as output:
+        assert output.is_encrypted
+        assert output.allow == allow
+        assert len(output.pages) == 2
+    with pytest.raises(pikepdf.PasswordError):
+        pikepdf.open(result.output, password="owner").close()  # 원래 소유자 암호는 쓰지 않는다
+
+
+def test_unencrypted_pdf_stays_unencrypted(sample_pdf: Path) -> None:
+    """암호화되지 않은 PDF의 결과에는 암호화를 걸지 않는다."""
+    result = compress(sample_pdf, PRESETS[1])
+    assert result.output is not None
+    with pikepdf.open(result.output) as output:
+        assert not output.is_encrypted
 
 
 def test_signature_dictionary_is_skipped(sample_pdf: Path) -> None:

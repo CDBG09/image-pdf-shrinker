@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from math import ceil, hypot
 from pathlib import Path
+from secrets import token_urlsafe
 from tempfile import NamedTemporaryFile
 
 import pikepdf
@@ -419,6 +420,18 @@ def _publish(
             index += 1
 
 
+def _restrictions(pdf: pikepdf.Pdf) -> pikepdf.Encryption | None:
+    """열기 암호 없이 권한 제한만 걸린 PDF에 결과에도 똑같이 걸 암호화 설정.
+
+    원래 소유자 암호는 알 수 없으므로 아무도 모르는 임의의 소유자 암호를 새로 만든다.
+    열기 암호는 원본처럼 비워 두고, 인쇄·복사·수정 등의 허용 범위는 원본 그대로 옮긴다.
+    암호화되지 않은 PDF면 None.
+    """
+    if not pdf.is_encrypted:
+        return None
+    return pikepdf.Encryption(owner=token_urlsafe(32), user="", R=6, allow=pdf.allow)
+
+
 def compress(
     source: Path,
     preset: Preset,
@@ -443,8 +456,10 @@ def compress(
         input_bytes = source.stat().st_size
         _report(progress, 0)
         with pikepdf.open(source, attempt_recovery=False) as pdf:
-            if pdf.is_encrypted:
-                return Result("보호된 PDF", input_bytes)
+            # 열기 암호가 있는 PDF는 위 open에서 PasswordError로 걸러진다. 여기까지 온 암호화
+            # PDF는 권한 제한만 있는 경우이므로 압축하고 같은 제한을 다시 건다.
+            encryption = _restrictions(pdf)
+            allow = pdf.allow
             if _has_signature(pdf):
                 return Result("전자서명 포함", input_bytes)
             pages = len(pdf.pages)
@@ -486,6 +501,7 @@ def compress(
                     recompress_flate=True,
                     fix_metadata_version=False,
                     object_stream_mode=streams,
+                    encryption=encryption if encryption is not None else False,
                     progress=lambda percent: _report(progress, 80 + percent * 0.15),
                 )
 
@@ -496,6 +512,8 @@ def compress(
         with pikepdf.open(temp_path, attempt_recovery=False) as output:
             if len(output.pages) != pages:
                 return Result("결과 페이지 확인 실패", input_bytes)
+            if encryption is not None and (not output.is_encrypted or output.allow != allow):
+                return Result("결과 권한 확인 실패", input_bytes)
         published = _publish(temp_path, source, directory, replace, replace_stamp)
         try:
             stamp: FileStamp | None = _stamp(published)
@@ -506,7 +524,7 @@ def compress(
     except Cancelled:
         return Result("중지됨", input_bytes)
     except pikepdf.PasswordError:
-        return Result("보호된 PDF", input_bytes)
+        return Result("열기 암호 있음", input_bytes)
     except pikepdf.PikepdfError:
         return Result("PDF 처리 실패", input_bytes)
     except FileNotFoundError:
