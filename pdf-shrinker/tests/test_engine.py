@@ -40,8 +40,10 @@ def test_compress_preserves_document(
         assert image.Height == height
 
 
-def test_lossless_keeps_image(sample_pdf: Path) -> None:
+def test_lossless_keeps_image(sample_pdf: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """무손실 모드에서 JPEG 픽셀과 크기를 유지한다."""
+    # 샘플은 무손실로 1% 미만 줄어 최소 절감 기준을 끄고 결과 내용만 본다.
+    monkeypatch.setattr("pdf_shrinker.engine.MIN_SAVING_RATIO", 0)
     result = compress(sample_pdf, PRESETS[0])
     assert result.output is not None, result.message
     with pikepdf.open(sample_pdf) as before, pikepdf.open(result.output) as after:
@@ -325,8 +327,10 @@ def test_progress_and_cancel(sample_pdf: Path) -> None:
     assert set(sample_pdf.parent.iterdir()) == before
 
 
-def test_object_streams_are_generated(sample_pdf: Path) -> None:
+def test_object_streams_are_generated(sample_pdf: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """무손실 모드에서도 객체 스트림으로 저장한다."""
+    # 샘플은 무손실로 1% 미만 줄어 최소 절감 기준을 끄고 결과 내용만 본다.
+    monkeypatch.setattr("pdf_shrinker.engine.MIN_SAVING_RATIO", 0)
     result = compress(sample_pdf, PRESETS[0])
     assert result.output is not None
     assert b"/ObjStm" in result.output.read_bytes()

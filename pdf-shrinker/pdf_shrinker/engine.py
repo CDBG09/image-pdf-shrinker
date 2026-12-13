@@ -1,13 +1,14 @@
 """페이지 구조를 유지하며 로컬 PDF를 압축한다."""
 
+import os
+import re
 from base64 import a85decode
 from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
 from math import ceil, hypot
 from pathlib import Path
-from secrets import token_urlsafe
-from tempfile import NamedTemporaryFile
+from secrets import token_hex, token_urlsafe
 
 import pikepdf
 from pikepdf import Name
@@ -58,6 +59,9 @@ MIN_JPEG_RATIO = 0.9
 # Flate로 잘 줄어들므로 대상이 되지 않아 번짐이 생기지 않는다.
 MIN_FLATE_PHOTO_RATIO = 0.3
 MAX_FLATE_TO_JPEG_RATIO = 0.5
+
+# 결과가 원본보다 이 비율 이상 작아질 때만 저장한다. 거의 같은 크기의 사본을 만들지 않는다.
+MIN_SAVING_RATIO = 0.01
 
 # 표시 크기 계산에 쓰는 PDF 행렬 (a, b, c, d, e, f).
 Matrix = tuple[float, float, float, float, float, float]
@@ -400,6 +404,22 @@ def _can_replace(
         return False
 
 
+def _create_temp(directory: Path) -> tuple[int, Path]:
+    """저장 폴더에 임시 파일을 새로 만들어 (파일 기술자, 경로)를 돌려준다.
+
+    tempfile은 Windows에서 쓰기 권한이 없을 때 생기는 PermissionError를 이름 충돌로 보고
+    사실상 끝없이 다시 시도한다. 여기서는 이름 충돌만 다시 시도하고 권한 오류는 바로 올린다.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(100):
+        path = directory / f".pdf-shrinker-{token_hex(8)}.tmp"
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"임시 파일 이름을 만들지 못했습니다: {directory}")
+
+
 def _publish(
     temp_path: Path,
     source: Path,
@@ -418,6 +438,32 @@ def _publish(
             return temp_path.rename(target)
         except FileExistsError:
             index += 1
+
+
+def _open_pdf(source: Path) -> tuple[pikepdf.Pdf, bool]:
+    """PDF를 연다. 교차 참조표가 어긋나 그냥 열리지 않으면 뷰어처럼 복구해서 연다.
+
+    (열린 PDF, 복구했는지)를 돌려준다. 열기 암호가 있으면 PasswordError를 그대로 올린다.
+    """
+    try:
+        return pikepdf.open(source, attempt_recovery=False), False
+    except pikepdf.PasswordError:
+        raise
+    except pikepdf.PdfError:
+        return pikepdf.open(source), True
+
+
+def _may_have_lost_pages(source: Path, pages: int) -> bool:
+    """복구로 연 PDF가 뒤가 잘렸거나 원래 선언한 쪽수보다 적으면 참.
+
+    복구는 찾지 못한 페이지를 조용히 빼므로, 끝 표시(%%EOF)가 없거나 파일 안의 가장 큰
+    /Count가 복구된 쪽수보다 크면 쪽이 빠졌을 수 있다고 보고 압축하지 않는다.
+    """
+    data = source.read_bytes()
+    if b"%%EOF" not in data[-2048:]:
+        return True
+    counts = [int(value) for value in re.findall(rb"/Count\s+(\d+)", data)]
+    return bool(counts) and max(counts) > pages
 
 
 def _restrictions(pdf: pikepdf.Pdf) -> pikepdf.Encryption | None:
@@ -455,7 +501,8 @@ def compress(
     try:
         input_bytes = source.stat().st_size
         _report(progress, 0)
-        with pikepdf.open(source, attempt_recovery=False) as pdf:
+        pdf, recovered = _open_pdf(source)
+        with pdf:
             # 열기 암호가 있는 PDF는 위 open에서 PasswordError로 걸러진다. 여기까지 온 암호화
             # PDF는 권한 제한만 있는 경우이므로 압축하고 같은 제한을 다시 건다.
             encryption = _restrictions(pdf)
@@ -463,6 +510,8 @@ def compress(
             if _has_signature(pdf):
                 return Result("전자서명 포함", input_bytes)
             pages = len(pdf.pages)
+            if recovered and _may_have_lost_pages(source, pages):
+                return Result("PDF 처리 실패", input_bytes)
             if pages == 0:
                 return Result("페이지 없음", input_bytes)
             pdfa_part = str(pdf.open_metadata().get("pdfaid:part") or "")
@@ -487,10 +536,8 @@ def compress(
             _check(cancelled)
             pdf.remove_unreferenced_resources()
             phase = "write"
-            with NamedTemporaryFile(
-                dir=directory, prefix=".pdf-shrinker-", suffix=".tmp", delete=False
-            ) as temporary:
-                temp_path = Path(temporary.name)
+            descriptor, temp_path = _create_temp(directory)
+            with os.fdopen(descriptor, "wb") as temporary:
                 # PDF/A-1(PDF 1.4)은 객체 스트림을 허용하지 않는다.
                 streams = (
                     pikepdf.ObjectStreamMode.preserve
@@ -508,7 +555,7 @@ def compress(
 
         _check(cancelled)
         output_bytes = temp_path.stat().st_size
-        if output_bytes >= input_bytes:
+        if output_bytes > input_bytes * (1 - MIN_SAVING_RATIO):
             return Result("줄어든 용량 없음", input_bytes)
         with pikepdf.open(temp_path, attempt_recovery=False) as output:
             if len(output.pages) != pages:
